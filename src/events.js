@@ -93,17 +93,30 @@ async function fetchFollowers(clientId, token, broadcasterId) {
         at: f.followed_at,
       }));
 
-      // Agregar los nuevos al historial
+      // En la primera carga o si aún no hay eventos, mostrar los más recientes
+      const isFirst = seenFollowers.size === 0;
       for (const f of lastFollowers) {
         const key = `f:${f.name.toLowerCase()}`;
         if (!seenFollowers.has(key)) {
           seenFollowers.add(key);
+          if (isFirst || recentEvents.length < 5) {
+            pushEvent({
+              text: "Nuevo follower: ",
+              name: f.name,
+              cls: "name-cyan",
+            });
+          }
+        }
+      }
+      // Si es la primera vez, aseguramos que al menos los 5 más recientes estén
+      if (isFirst && recentEvents.length === 0) {
+        lastFollowers.slice(0, 5).forEach((f) => {
           pushEvent({
             text: "Nuevo follower: ",
             name: f.name,
             cls: "name-cyan",
           });
-        }
+        });
       }
     }
   } catch (err) {
@@ -153,25 +166,34 @@ async function fetchSubs(clientId, token, broadcasterId) {
 }
 
 /**
- * Detecta nuevas insignias en el Sheet (las mismas que se anuncian en Discord)
+ * Detecta nuevas insignias en el Sheet
  */
 let badgesBootstrapped = false;
 
 async function checkNewBadges() {
   try {
-    const badges = await fetchBadges();
+    const badges = await fetchBadges(true); // forzar refresh
     const relevant = badges.filter(
       (b) => b.status === "active" || b.status === "upcoming"
     );
 
     if (!badgesBootstrapped) {
-      // Primera carga: solo registrar, no anunciar
+      // Primera carga: registrar todas y mostrar las 3 más recientes
       relevant.forEach((b) => {
         const key = b.slug || b.name.toLowerCase().replace(/\s+/g, "-");
         seenBadges.add(key);
       });
+      // Mostrar las últimas 3 como "recientes"
+      relevant.slice(-3).reverse().forEach((b) => {
+        const isSub = (b.type || "").includes("sub");
+        pushEvent({
+          text: isSub ? "Nueva insignia Sub: " : "Nueva insignia: ",
+          name: b.name,
+          cls: isSub ? "name-wine" : "name-cyan",
+        });
+      });
       badgesBootstrapped = true;
-      console.log(`[Events] Bootstrap: ${seenBadges.size} insignias registradas`);
+      console.log(`[Events] Bootstrap: ${seenBadges.size} insignias, mostrando últimas`);
       return;
     }
 
