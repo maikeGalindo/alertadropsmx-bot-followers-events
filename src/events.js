@@ -1,6 +1,5 @@
 /**
  * Twitch Helix + detección de nuevas insignias
- * Expone JSON categorizado para el monitor de 4 líneas
  */
 
 import { fetchBadges } from "./sheet.js";
@@ -10,6 +9,7 @@ let lastSubs = [];
 let lastUpdate = null;
 let recentEvents = [];
 let lastError = null;
+let helixDebug = {};
 const MAX_EVENTS = 20;
 
 const seenFollowers = new Set();
@@ -21,6 +21,11 @@ function pushEvent(event) {
   if (recentEvents.some((e) => `${e.type}|${e.name}` === key)) return;
   recentEvents.unshift(event);
   if (recentEvents.length > MAX_EVENTS) recentEvents.length = MAX_EVENTS;
+}
+
+function cleanToken(t) {
+  if (!t) return t;
+  return t.replace(/^oauth:/i, "").trim();
 }
 
 async function getAppToken(clientId, clientSecret) {
@@ -37,7 +42,10 @@ async function getUserId(clientId, token, login) {
   const res = await fetch(`https://api.twitch.tv/helix/users?login=${login}`, {
     headers: { "Client-ID": clientId, Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    helixDebug.userIdStatus = res.status;
+    return null;
+  }
   const data = await res.json();
   return data.data?.[0]?.id || null;
 }
@@ -47,9 +55,11 @@ async function fetchFollowers(clientId, token, broadcasterId) {
     const res = await fetch(`https://api.twitch.tv/helix/channels/followers?broadcaster_id=${broadcasterId}&first=10`, {
       headers: { "Client-ID": clientId, Authorization: `Bearer ${token}` },
     });
+    helixDebug.followersStatus = res.status;
     if (!res.ok) {
-      lastError = `Followers HTTP ${res.status}`;
-      console.warn("[Helix] Followers no disponibles (falta user token con scope moderator:read:followers)");
+      const body = await res.text().catch(() => "");
+      lastError = `Followers ${res.status}: ${body.slice(0, 200)}`;
+      console.warn("[Helix] Followers error:", lastError);
       return;
     }
     const data = await res.json();
@@ -66,7 +76,7 @@ async function fetchFollowers(clientId, token, broadcasterId) {
         }
       }
     }
-  } catch (err) { lastError = err.message; console.warn("[Helix] Error followers:", err.message); }
+  } catch (err) { lastError = err.message; }
 }
 
 async function fetchSubs(clientId, token, broadcasterId) {
@@ -74,7 +84,12 @@ async function fetchSubs(clientId, token, broadcasterId) {
     const res = await fetch(`https://api.twitch.tv/helix/subscriptions?broadcaster_id=${broadcasterId}&first=10`, {
       headers: { "Client-ID": clientId, Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) { lastError = `Subs HTTP ${res.status}`; return; }
+    helixDebug.subsStatus = res.status;
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      lastError = `Subs ${res.status}: ${body.slice(0, 200)}`;
+      return;
+    }
     const data = await res.json();
     if (data.data) {
       lastSubs = data.data.map((s) => ({ name: s.user_name || s.user_login, gifted: !!s.is_gift }));
@@ -95,29 +110,22 @@ async function checkNewBadges() {
     const badges = await fetchBadges(true);
     const active = badges.filter(b => b.status === "active");
     const upcoming = badges.filter(b => b.status === "upcoming");
-
     if (!badgesBootstrapped) {
       active.slice(-5).reverse().forEach(b => pushEvent({ type: "active", name: b.name }));
       upcoming.slice(-3).reverse().forEach(b => pushEvent({ type: "upcoming", name: b.name }));
       active.forEach(b => seenBadges.add(b.slug || b.name.toLowerCase()));
       upcoming.forEach(b => seenBadges.add(b.slug || b.name.toLowerCase()));
       badgesBootstrapped = true;
-      console.log(`[Events] Bootstrap OK: ${active.length} activas, ${upcoming.length} próximas`);
       return;
     }
-
     for (const b of [...active, ...upcoming]) {
       const key = b.slug || b.name.toLowerCase();
       if (!seenBadges.has(key)) {
         seenBadges.add(key);
         pushEvent({ type: b.status === "upcoming" ? "upcoming" : "active", name: b.name });
-        console.log(`[Events] Nueva insignia (${b.status}): ${b.name}`);
       }
     }
-  } catch (err) {
-    lastError = err.message;
-    console.warn("[Events] Error badges:", err.message);
-  }
+  } catch (err) { lastError = err.message; }
 }
 
 export function getEvents() {
@@ -126,54 +134,38 @@ export function getEvents() {
   const followers = byType("follower");
   const active = byType("active");
   const upcoming = byType("upcoming");
-
-  // Formato categorizado (nuevo) + lista plana (compatibilidad)
   const flat = recentEvents.map(e => ({
     text: e.type === "sub" ? "Nuevo sub: " : e.type === "follower" ? "Nuevo follower: " : e.type === "upcoming" ? "Próxima: " : "Nueva insignia: ",
     name: e.name,
     cls: e.type === "sub" ? "name-wine" : e.type === "upcoming" ? "name-orange" : "name-cyan"
   }));
-
   return {
     events: flat.length ? flat : [{ text: "Esperando ", name: "eventos...", cls: "name-cyan" }],
     subs: subs.length ? subs : [{ name: "—" }],
     followers: followers.length ? followers : [{ name: "—" }],
     active: active.length ? active : [{ name: "—" }],
     upcoming: upcoming.length ? upcoming : [{ name: "—" }],
-    status: {
-      followers: lastFollowers.length,
-      subs: lastSubs.length,
-      badges: seenBadges.size,
-      lastUpdate,
-      error: lastError
-    }
+    status: { followers: lastFollowers.length, subs: lastSubs.length, badges: seenBadges.size, lastUpdate, error: lastError }
   };
 }
 
 export async function startEventsServer() {
   const clientId = process.env.TWITCH_CLIENT_ID;
   const clientSecret = process.env.TWITCH_CLIENT_SECRET;
-  const userToken = process.env.TWITCH_USER_TOKEN;
+  let userToken = cleanToken(process.env.TWITCH_USER_TOKEN);
   const channel = (process.env.TWITCH_CHANNEL || "alertadropsmx").toLowerCase();
   const port = Number(process.env.PORT) || Number(process.env.EVENTS_PORT) || 3001;
 
   const express = (await import("express")).default;
   const app = express();
   app.use((req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); });
-
   app.get("/api/events", (req, res) => res.json(getEvents()));
-  app.get("/health", (req, res) => res.json({ ok: true, time: new Date().toISOString() }));
-
+  app.get("/health", (req, res) => res.json({ ok: true }));
   app.get("/debug", async (req, res) => {
     const badges = await fetchBadges(true).catch(() => []);
     res.json({
-      env: {
-        hasClientId: !!clientId,
-        hasClientSecret: !!clientSecret,
-        hasUserToken: !!userToken,
-        channel,
-        port
-      },
+      env: { hasClientId: !!clientId, hasClientSecret: !!clientSecret, hasUserToken: !!userToken, channel, port },
+      helix: helixDebug,
       badgesLoaded: badges.length,
       active: badges.filter(b => b.status === "active").length,
       upcoming: badges.filter(b => b.status === "upcoming").length,
@@ -182,22 +174,21 @@ export async function startEventsServer() {
       lastUpdate
     });
   });
-
-  app.listen(port, "0.0.0.0", () => console.log(`[Events] Servidor en :${port}`));
+  app.listen(port, "0.0.0.0", () => console.log(`[Events] :${port}`));
 
   const badgePoll = async () => { await checkNewBadges(); lastUpdate = new Date().toISOString(); };
   await badgePoll();
   setInterval(badgePoll, 45_000);
 
-  if (!clientId) { console.warn("[Events] Sin TWITCH_CLIENT_ID — solo insignias"); return; }
+  if (!clientId) return;
   let token = userToken;
   if (!token && clientSecret) {
-    try { token = await getAppToken(clientId, clientSecret); console.log("[Events] App token OK"); }
-    catch (err) { console.warn("[Events] No token Helix:", err.message); return; }
+    try { token = await getAppToken(clientId, clientSecret); } catch (err) { lastError = err.message; return; }
   }
-  if (!token) { console.warn("[Events] Sin token"); return; }
+  if (!token) return;
   const broadcasterId = await getUserId(clientId, token, channel);
-  if (!broadcasterId) { console.warn("[Events] No se resolvió user_id"); return; }
+  helixDebug.broadcasterId = broadcasterId;
+  if (!broadcasterId) { lastError = "No se resolvió broadcaster_id"; return; }
 
   const helixPoll = async () => {
     await fetchFollowers(clientId, token, broadcasterId);
