@@ -1,5 +1,6 @@
 /**
  * Twitch Helix + detección de nuevas insignias
+ * Activas y próximas se sirven siempre (no solo como evento reciente)
  */
 
 import { fetchBadges } from "./sheet.js";
@@ -10,8 +11,12 @@ let lastUpdate = null;
 let recentEvents = [];
 let lastError = null;
 let helixDebug = {};
-const MAX_EVENTS = 20;
 
+// Listas actuales (siempre frescas del Sheet)
+let currentActive = [];
+let currentUpcoming = [];
+
+const MAX_EVENTS = 30;
 const seenFollowers = new Set();
 const seenSubs = new Set();
 const seenBadges = new Set();
@@ -42,10 +47,7 @@ async function getUserId(clientId, token, login) {
   const res = await fetch(`https://api.twitch.tv/helix/users?login=${login}`, {
     headers: { "Client-ID": clientId, Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) {
-    helixDebug.userIdStatus = res.status;
-    return null;
-  }
+  if (!res.ok) { helixDebug.userIdStatus = res.status; return null; }
   const data = await res.json();
   return data.data?.[0]?.id || null;
 }
@@ -59,7 +61,6 @@ async function fetchFollowers(clientId, token, broadcasterId) {
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       lastError = `Followers ${res.status}: ${body.slice(0, 200)}`;
-      console.warn("[Helix] Followers error:", lastError);
       return;
     }
     const data = await res.json();
@@ -70,7 +71,7 @@ async function fetchFollowers(clientId, token, broadcasterId) {
         const key = f.name.toLowerCase();
         if (!seenFollowers.has(key)) {
           seenFollowers.add(key);
-          if (isFirst || recentEvents.filter(e => e.type === "follower").length < 5) {
+          if (isFirst || recentEvents.filter(e => e.type === "follower").length < 6) {
             pushEvent({ type: "follower", name: f.name });
           }
         }
@@ -104,20 +105,17 @@ async function fetchSubs(clientId, token, broadcasterId) {
   } catch (err) { lastError = err.message; }
 }
 
-let badgesBootstrapped = false;
-async function checkNewBadges() {
+async function refreshBadges() {
   try {
     const badges = await fetchBadges(true);
     const active = badges.filter(b => b.status === "active");
     const upcoming = badges.filter(b => b.status === "upcoming");
-    if (!badgesBootstrapped) {
-      active.slice(-5).reverse().forEach(b => pushEvent({ type: "active", name: b.name }));
-      upcoming.slice(-3).reverse().forEach(b => pushEvent({ type: "upcoming", name: b.name }));
-      active.forEach(b => seenBadges.add(b.slug || b.name.toLowerCase()));
-      upcoming.forEach(b => seenBadges.add(b.slug || b.name.toLowerCase()));
-      badgesBootstrapped = true;
-      return;
-    }
+
+    // Siempre actualizar las listas actuales (las últimas)
+    currentActive = active.slice(-8).reverse().map(b => ({ name: b.name }));
+    currentUpcoming = upcoming.slice(-6).reverse().map(b => ({ name: b.name }));
+
+    // Detectar nuevas para el historial
     for (const b of [...active, ...upcoming]) {
       const key = b.slug || b.name.toLowerCase();
       if (!seenBadges.has(key)) {
@@ -125,27 +123,42 @@ async function checkNewBadges() {
         pushEvent({ type: b.status === "upcoming" ? "upcoming" : "active", name: b.name });
       }
     }
-  } catch (err) { lastError = err.message; }
+  } catch (err) {
+    lastError = err.message;
+    console.warn("[Events] Error badges:", err.message);
+  }
 }
 
 export function getEvents() {
   const byType = (type) => recentEvents.filter(e => e.type === type).map(e => ({ name: e.name }));
   const subs = byType("sub");
   const followers = byType("follower");
-  const active = byType("active");
-  const upcoming = byType("upcoming");
-  const flat = recentEvents.map(e => ({
-    text: e.type === "sub" ? "Nuevo sub: " : e.type === "follower" ? "Nuevo follower: " : e.type === "upcoming" ? "Próxima: " : "Nueva insignia: ",
-    name: e.name,
-    cls: e.type === "sub" ? "name-wine" : e.type === "upcoming" ? "name-orange" : "name-cyan"
-  }));
+
+  // Activas y próximas: siempre las actuales del Sheet
+  const active = currentActive.length ? currentActive : [{ name: "—" }];
+  const upcoming = currentUpcoming.length ? currentUpcoming : [{ name: "—" }];
+
+  const flat = [
+    ...subs.map(s => ({ text: "Nuevo sub: ", name: s.name, cls: "name-wine" })),
+    ...followers.map(f => ({ text: "Nuevo follower: ", name: f.name, cls: "name-cyan" })),
+    ...active.map(a => ({ text: "Activa: ", name: a.name, cls: "name-cyan" })),
+    ...upcoming.map(u => ({ text: "Próxima: ", name: u.name, cls: "name-orange" }))
+  ];
+
   return {
     events: flat.length ? flat : [{ text: "Esperando ", name: "eventos...", cls: "name-cyan" }],
     subs: subs.length ? subs : [{ name: "—" }],
     followers: followers.length ? followers : [{ name: "—" }],
-    active: active.length ? active : [{ name: "—" }],
-    upcoming: upcoming.length ? upcoming : [{ name: "—" }],
-    status: { followers: lastFollowers.length, subs: lastSubs.length, badges: seenBadges.size, lastUpdate, error: lastError }
+    active,
+    upcoming,
+    status: {
+      followers: lastFollowers.length,
+      subs: lastSubs.length,
+      activeCount: currentActive.length,
+      upcomingCount: currentUpcoming.length,
+      lastUpdate,
+      error: lastError
+    }
   };
 }
 
@@ -167,8 +180,8 @@ export async function startEventsServer() {
       env: { hasClientId: !!clientId, hasClientSecret: !!clientSecret, hasUserToken: !!userToken, channel, port },
       helix: helixDebug,
       badgesLoaded: badges.length,
-      active: badges.filter(b => b.status === "active").length,
-      upcoming: badges.filter(b => b.status === "upcoming").length,
+      activeNow: currentActive.length,
+      upcomingNow: currentUpcoming.length,
       recentEvents: recentEvents.length,
       lastError,
       lastUpdate
@@ -176,9 +189,12 @@ export async function startEventsServer() {
   });
   app.listen(port, "0.0.0.0", () => console.log(`[Events] :${port}`));
 
-  const badgePoll = async () => { await checkNewBadges(); lastUpdate = new Date().toISOString(); };
+  const badgePoll = async () => {
+    await refreshBadges();
+    lastUpdate = new Date().toISOString();
+  };
   await badgePoll();
-  setInterval(badgePoll, 45_000);
+  setInterval(badgePoll, 40_000);
 
   if (!clientId) return;
   let token = userToken;
@@ -195,5 +211,5 @@ export async function startEventsServer() {
     await fetchSubs(clientId, token, broadcasterId);
   };
   await helixPoll();
-  setInterval(helixPoll, 45_000);
+  setInterval(helixPoll, 40_000);
 }
