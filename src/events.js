@@ -9,6 +9,7 @@ let lastFollowers = [];
 let lastSubs = [];
 let lastUpdate = null;
 let recentEvents = [];
+let lastError = null;
 const MAX_EVENTS = 20;
 
 const seenFollowers = new Set();
@@ -46,7 +47,11 @@ async function fetchFollowers(clientId, token, broadcasterId) {
     const res = await fetch(`https://api.twitch.tv/helix/channels/followers?broadcaster_id=${broadcasterId}&first=10`, {
       headers: { "Client-ID": clientId, Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) { console.warn("[Helix] Followers no disponibles (falta user token con scope)"); return; }
+    if (!res.ok) {
+      lastError = `Followers HTTP ${res.status}`;
+      console.warn("[Helix] Followers no disponibles (falta user token con scope moderator:read:followers)");
+      return;
+    }
     const data = await res.json();
     if (data.data) {
       lastFollowers = data.data.map((f) => ({ name: f.user_name || f.user_login }));
@@ -55,13 +60,13 @@ async function fetchFollowers(clientId, token, broadcasterId) {
         const key = f.name.toLowerCase();
         if (!seenFollowers.has(key)) {
           seenFollowers.add(key);
-          if (isFirst || recentEvents.filter(e => e.type === "follower").length < 4) {
+          if (isFirst || recentEvents.filter(e => e.type === "follower").length < 5) {
             pushEvent({ type: "follower", name: f.name });
           }
         }
       }
     }
-  } catch (err) { console.warn("[Helix] Error followers:", err.message); }
+  } catch (err) { lastError = err.message; console.warn("[Helix] Error followers:", err.message); }
 }
 
 async function fetchSubs(clientId, token, broadcasterId) {
@@ -69,7 +74,7 @@ async function fetchSubs(clientId, token, broadcasterId) {
     const res = await fetch(`https://api.twitch.tv/helix/subscriptions?broadcaster_id=${broadcasterId}&first=10`, {
       headers: { "Client-ID": clientId, Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) return;
+    if (!res.ok) { lastError = `Subs HTTP ${res.status}`; return; }
     const data = await res.json();
     if (data.data) {
       lastSubs = data.data.map((s) => ({ name: s.user_name || s.user_login, gifted: !!s.is_gift }));
@@ -81,7 +86,7 @@ async function fetchSubs(clientId, token, broadcasterId) {
         }
       }
     }
-  } catch (_) {}
+  } catch (err) { lastError = err.message; }
 }
 
 let badgesBootstrapped = false;
@@ -92,13 +97,12 @@ async function checkNewBadges() {
     const upcoming = badges.filter(b => b.status === "upcoming");
 
     if (!badgesBootstrapped) {
-      // Mostrar las últimas activas y próximas al arrancar
-      active.slice(-4).reverse().forEach(b => pushEvent({ type: "active", name: b.name }));
+      active.slice(-5).reverse().forEach(b => pushEvent({ type: "active", name: b.name }));
       upcoming.slice(-3).reverse().forEach(b => pushEvent({ type: "upcoming", name: b.name }));
       active.forEach(b => seenBadges.add(b.slug || b.name.toLowerCase()));
       upcoming.forEach(b => seenBadges.add(b.slug || b.name.toLowerCase()));
       badgesBootstrapped = true;
-      console.log(`[Events] Bootstrap: ${active.length} activas, ${upcoming.length} próximas`);
+      console.log(`[Events] Bootstrap OK: ${active.length} activas, ${upcoming.length} próximas`);
       return;
     }
 
@@ -110,17 +114,39 @@ async function checkNewBadges() {
         console.log(`[Events] Nueva insignia (${b.status}): ${b.name}`);
       }
     }
-  } catch (err) { console.warn("[Events] Error badges:", err.message); }
+  } catch (err) {
+    lastError = err.message;
+    console.warn("[Events] Error badges:", err.message);
+  }
 }
 
 export function getEvents() {
   const byType = (type) => recentEvents.filter(e => e.type === type).map(e => ({ name: e.name }));
+  const subs = byType("sub");
+  const followers = byType("follower");
+  const active = byType("active");
+  const upcoming = byType("upcoming");
+
+  // Formato categorizado (nuevo) + lista plana (compatibilidad)
+  const flat = recentEvents.map(e => ({
+    text: e.type === "sub" ? "Nuevo sub: " : e.type === "follower" ? "Nuevo follower: " : e.type === "upcoming" ? "Próxima: " : "Nueva insignia: ",
+    name: e.name,
+    cls: e.type === "sub" ? "name-wine" : e.type === "upcoming" ? "name-orange" : "name-cyan"
+  }));
+
   return {
-    subs: byType("sub").length ? byType("sub") : [{ name: "—" }],
-    followers: byType("follower").length ? byType("follower") : [{ name: "—" }],
-    active: byType("active").length ? byType("active") : [{ name: "—" }],
-    upcoming: byType("upcoming").length ? byType("upcoming") : [{ name: "—" }],
-    status: { followers: lastFollowers.length, subs: lastSubs.length, lastUpdate }
+    events: flat.length ? flat : [{ text: "Esperando ", name: "eventos...", cls: "name-cyan" }],
+    subs: subs.length ? subs : [{ name: "—" }],
+    followers: followers.length ? followers : [{ name: "—" }],
+    active: active.length ? active : [{ name: "—" }],
+    upcoming: upcoming.length ? upcoming : [{ name: "—" }],
+    status: {
+      followers: lastFollowers.length,
+      subs: lastSubs.length,
+      badges: seenBadges.size,
+      lastUpdate,
+      error: lastError
+    }
   };
 }
 
@@ -134,21 +160,42 @@ export async function startEventsServer() {
   const express = (await import("express")).default;
   const app = express();
   app.use((req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); });
+
   app.get("/api/events", (req, res) => res.json(getEvents()));
-  app.get("/health", (req, res) => res.json({ ok: true }));
-  app.listen(port, "0.0.0.0", () => console.log(`[Events] :${port}/api/events`));
+  app.get("/health", (req, res) => res.json({ ok: true, time: new Date().toISOString() }));
+
+  app.get("/debug", async (req, res) => {
+    const badges = await fetchBadges(true).catch(() => []);
+    res.json({
+      env: {
+        hasClientId: !!clientId,
+        hasClientSecret: !!clientSecret,
+        hasUserToken: !!userToken,
+        channel,
+        port
+      },
+      badgesLoaded: badges.length,
+      active: badges.filter(b => b.status === "active").length,
+      upcoming: badges.filter(b => b.status === "upcoming").length,
+      recentEvents: recentEvents.length,
+      lastError,
+      lastUpdate
+    });
+  });
+
+  app.listen(port, "0.0.0.0", () => console.log(`[Events] Servidor en :${port}`));
 
   const badgePoll = async () => { await checkNewBadges(); lastUpdate = new Date().toISOString(); };
   await badgePoll();
-  setInterval(badgePoll, 60_000);
+  setInterval(badgePoll, 45_000);
 
   if (!clientId) { console.warn("[Events] Sin TWITCH_CLIENT_ID — solo insignias"); return; }
   let token = userToken;
   if (!token && clientSecret) {
     try { token = await getAppToken(clientId, clientSecret); console.log("[Events] App token OK"); }
-    catch (err) { console.warn("[Events] No token Helix"); return; }
+    catch (err) { console.warn("[Events] No token Helix:", err.message); return; }
   }
-  if (!token) return;
+  if (!token) { console.warn("[Events] Sin token"); return; }
   const broadcasterId = await getUserId(clientId, token, channel);
   if (!broadcasterId) { console.warn("[Events] No se resolvió user_id"); return; }
 
@@ -157,5 +204,5 @@ export async function startEventsServer() {
     await fetchSubs(clientId, token, broadcasterId);
   };
   await helixPoll();
-  setInterval(helixPoll, 60_000);
+  setInterval(helixPoll, 45_000);
 }
