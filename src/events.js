@@ -1,6 +1,6 @@
 /**
  * Twitch Helix + detección de nuevas insignias
- * Activas y próximas se sirven siempre (no solo como evento reciente)
+ * Activas divididas en Watch y Sub/Ticket
  */
 
 import { fetchBadges } from "./sheet.js";
@@ -12,8 +12,8 @@ let recentEvents = [];
 let lastError = null;
 let helixDebug = {};
 
-// Listas actuales (siempre frescas del Sheet)
-let currentActive = [];
+let currentWatch = [];
+let currentSubTicket = [];
 let currentUpcoming = [];
 
 const MAX_EVENTS = 30;
@@ -31,6 +31,15 @@ function pushEvent(event) {
 function cleanToken(t) {
   if (!t) return t;
   return t.replace(/^oauth:/i, "").trim();
+}
+
+function isWatch(b) {
+  const t = (b.type || "").toLowerCase();
+  return t.includes("watch");
+}
+function isSubOrTicket(b) {
+  const t = (b.type || "").toLowerCase();
+  return t.includes("sub") || t.includes("ticket");
 }
 
 async function getAppToken(clientId, clientSecret) {
@@ -111,11 +120,13 @@ async function refreshBadges() {
     const active = badges.filter(b => b.status === "active");
     const upcoming = badges.filter(b => b.status === "upcoming");
 
-    // Siempre actualizar las listas actuales (las últimas)
-    currentActive = active.slice(-8).reverse().map(b => ({ name: b.name }));
+    const watch = active.filter(isWatch);
+    const subTicket = active.filter(isSubOrTicket);
+
+    currentWatch = watch.slice(-8).reverse().map(b => ({ name: b.name }));
+    currentSubTicket = subTicket.slice(-8).reverse().map(b => ({ name: b.name }));
     currentUpcoming = upcoming.slice(-6).reverse().map(b => ({ name: b.name }));
 
-    // Detectar nuevas para el historial
     for (const b of [...active, ...upcoming]) {
       const key = b.slug || b.name.toLowerCase();
       if (!seenBadges.has(key)) {
@@ -125,7 +136,6 @@ async function refreshBadges() {
     }
   } catch (err) {
     lastError = err.message;
-    console.warn("[Events] Error badges:", err.message);
   }
 }
 
@@ -134,27 +144,24 @@ export function getEvents() {
   const subs = byType("sub");
   const followers = byType("follower");
 
-  // Activas y próximas: siempre las actuales del Sheet
-  const active = currentActive.length ? currentActive : [{ name: "—" }];
+  const watch = currentWatch.length ? currentWatch : [{ name: "—" }];
+  const subTicket = currentSubTicket.length ? currentSubTicket : [{ name: "—" }];
   const upcoming = currentUpcoming.length ? currentUpcoming : [{ name: "—" }];
 
-  const flat = [
-    ...subs.map(s => ({ text: "Nuevo sub: ", name: s.name, cls: "name-wine" })),
-    ...followers.map(f => ({ text: "Nuevo follower: ", name: f.name, cls: "name-cyan" })),
-    ...active.map(a => ({ text: "Activa: ", name: a.name, cls: "name-cyan" })),
-    ...upcoming.map(u => ({ text: "Próxima: ", name: u.name, cls: "name-orange" }))
-  ];
-
   return {
-    events: flat.length ? flat : [{ text: "Esperando ", name: "eventos...", cls: "name-cyan" }],
+    events: [],
     subs: subs.length ? subs : [{ name: "—" }],
     followers: followers.length ? followers : [{ name: "—" }],
-    active,
+    watch,
+    subTicket,
     upcoming,
+    // compatibilidad
+    active: watch,
     status: {
       followers: lastFollowers.length,
       subs: lastSubs.length,
-      activeCount: currentActive.length,
+      watchCount: currentWatch.length,
+      subTicketCount: currentSubTicket.length,
       upcomingCount: currentUpcoming.length,
       lastUpdate,
       error: lastError
@@ -180,9 +187,9 @@ export async function startEventsServer() {
       env: { hasClientId: !!clientId, hasClientSecret: !!clientSecret, hasUserToken: !!userToken, channel, port },
       helix: helixDebug,
       badgesLoaded: badges.length,
-      activeNow: currentActive.length,
+      watchNow: currentWatch.length,
+      subTicketNow: currentSubTicket.length,
       upcomingNow: currentUpcoming.length,
-      recentEvents: recentEvents.length,
       lastError,
       lastUpdate
     });
