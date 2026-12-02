@@ -1,6 +1,6 @@
 /**
  * Twitch Helix + detección de nuevas insignias
- * Activas divididas en Watch y Sub/Ticket
+ * Followers limitados a los últimos 25 únicos
  */
 
 import { fetchBadges } from "./sheet.js";
@@ -16,7 +16,8 @@ let currentWatch = [];
 let currentSubTicket = [];
 let currentUpcoming = [];
 
-const MAX_EVENTS = 30;
+const MAX_EVENTS = 40;
+const MAX_FOLLOWERS_DISPLAY = 25;
 const seenFollowers = new Set();
 const seenSubs = new Set();
 const seenBadges = new Set();
@@ -63,7 +64,7 @@ async function getUserId(clientId, token, login) {
 
 async function fetchFollowers(clientId, token, broadcasterId) {
   try {
-    const res = await fetch(`https://api.twitch.tv/helix/channels/followers?broadcaster_id=${broadcasterId}&first=10`, {
+    const res = await fetch(`https://api.twitch.tv/helix/channels/followers?broadcaster_id=${broadcasterId}&first=30`, {
       headers: { "Client-ID": clientId, Authorization: `Bearer ${token}` },
     });
     helixDebug.followersStatus = res.status;
@@ -74,16 +75,26 @@ async function fetchFollowers(clientId, token, broadcasterId) {
     }
     const data = await res.json();
     if (data.data) {
+      // Helix devuelve los más recientes primero
       lastFollowers = data.data.map((f) => ({ name: f.user_name || f.user_login }));
-      const isFirst = seenFollowers.size === 0;
+
+      // Solo agregar los que no hemos visto aún (los realmente nuevos)
+      let added = 0;
       for (const f of lastFollowers) {
         const key = f.name.toLowerCase();
         if (!seenFollowers.has(key)) {
           seenFollowers.add(key);
-          if (isFirst || recentEvents.filter(e => e.type === "follower").length < 6) {
-            pushEvent({ type: "follower", name: f.name });
-          }
+          pushEvent({ type: "follower", name: f.name });
+          added++;
+          if (added >= MAX_FOLLOWERS_DISPLAY) break;
         }
+      }
+
+      // Limitar el set de vistos para no crecer infinito (mantener ~100)
+      if (seenFollowers.size > 120) {
+        const arr = Array.from(seenFollowers);
+        seenFollowers.clear();
+        arr.slice(-80).forEach(k => seenFollowers.add(k));
       }
     }
   } catch (err) { lastError = err.message; }
@@ -91,7 +102,7 @@ async function fetchFollowers(clientId, token, broadcasterId) {
 
 async function fetchSubs(clientId, token, broadcasterId) {
   try {
-    const res = await fetch(`https://api.twitch.tv/helix/subscriptions?broadcaster_id=${broadcasterId}&first=10`, {
+    const res = await fetch(`https://api.twitch.tv/helix/subscriptions?broadcaster_id=${broadcasterId}&first=15`, {
       headers: { "Client-ID": clientId, Authorization: `Bearer ${token}` },
     });
     helixDebug.subsStatus = res.status;
@@ -140,9 +151,16 @@ async function refreshBadges() {
 }
 
 export function getEvents() {
-  const byType = (type) => recentEvents.filter(e => e.type === type).map(e => ({ name: e.name }));
-  const subs = byType("sub");
-  const followers = byType("follower");
+  // Solo los últimos followers (máximo 25)
+  const followers = recentEvents
+    .filter(e => e.type === "follower")
+    .slice(0, MAX_FOLLOWERS_DISPLAY)
+    .map(e => ({ name: e.name }));
+
+  const subs = recentEvents
+    .filter(e => e.type === "sub")
+    .slice(0, 10)
+    .map(e => ({ name: e.name }));
 
   const watch = currentWatch.length ? currentWatch : [{ name: "—" }];
   const subTicket = currentSubTicket.length ? currentSubTicket : [{ name: "—" }];
@@ -155,11 +173,11 @@ export function getEvents() {
     watch,
     subTicket,
     upcoming,
-    // compatibilidad
     active: watch,
     status: {
       followers: lastFollowers.length,
       subs: lastSubs.length,
+      followersShown: followers.length,
       watchCount: currentWatch.length,
       subTicketCount: currentSubTicket.length,
       upcomingCount: currentUpcoming.length,
@@ -190,6 +208,7 @@ export async function startEventsServer() {
       watchNow: currentWatch.length,
       subTicketNow: currentSubTicket.length,
       upcomingNow: currentUpcoming.length,
+      followersTracked: seenFollowers.size,
       lastError,
       lastUpdate
     });
