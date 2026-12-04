@@ -48,7 +48,7 @@ export function startTwitch() {
     const args = parts.slice(1);
 
     try {
-      const result = await handleCommand(cmd, args);
+      const result = await handleCommand(cmd, args, username);
       if (!result) return;
 
       // Twitch tiene límite de ~500 caracteres, cortamos si es muy largo
