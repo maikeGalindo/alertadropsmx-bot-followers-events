@@ -1,7 +1,7 @@
 /**
  * Twitch Helix + detección de nuevas insignias
  * Followers limitados a los últimos 25 únicos
- * + Leaderboard de badges reales
+ * + Leaderboard de badges / días / actividad
  */
 
 import { fetchBadges } from "./sheet.js";
@@ -197,11 +197,12 @@ export async function startEventsServer() {
   app.use((req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); });
   app.get("/api/events", (req, res) => res.json(getEvents()));
 
-  // Endpoint del leaderboard
   app.get("/api/leaderboard", (req, res) => {
     const limit = Math.min(Number(req.query.limit) || 15, 50);
+    const type = req.query.type || "badges"; // badges | days | activity
     res.json({
-      leaderboard: getLeaderboard(limit),
+      type,
+      leaderboard: getLeaderboard(type, limit),
       stats: getStats(),
       updatedAt: new Date().toISOString(),
     });
@@ -241,7 +242,6 @@ export async function startEventsServer() {
   helixDebug.broadcasterId = broadcasterId;
   if (!broadcasterId) { lastError = "No se resolvió broadcaster_id"; return; }
 
-  // Seed opcional del leaderboard
   if (process.env.SEED_LEADERBOARD === "true") {
     seedFromFollowers(clientId, token, broadcasterId, 150).catch((err) =>
       console.warn("[Leaderboard] Error en seed:", err.message)
