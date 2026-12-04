@@ -1,9 +1,11 @@
 /**
  * Twitch Helix + detección de nuevas insignias
  * Followers limitados a los últimos 25 únicos
+ * + Leaderboard de badges reales
  */
 
 import { fetchBadges } from "./sheet.js";
+import { getLeaderboard, getStats, seedFromFollowers } from "./leaderboard.js";
 
 let lastFollowers = [];
 let lastSubs = [];
@@ -75,10 +77,8 @@ async function fetchFollowers(clientId, token, broadcasterId) {
     }
     const data = await res.json();
     if (data.data) {
-      // Helix devuelve los más recientes primero
       lastFollowers = data.data.map((f) => ({ name: f.user_name || f.user_login }));
 
-      // Solo agregar los que no hemos visto aún (los realmente nuevos)
       let added = 0;
       for (const f of lastFollowers) {
         const key = f.name.toLowerCase();
@@ -90,7 +90,6 @@ async function fetchFollowers(clientId, token, broadcasterId) {
         }
       }
 
-      // Limitar el set de vistos para no crecer infinito (mantener ~100)
       if (seenFollowers.size > 120) {
         const arr = Array.from(seenFollowers);
         seenFollowers.clear();
@@ -151,7 +150,6 @@ async function refreshBadges() {
 }
 
 export function getEvents() {
-  // Solo los últimos followers (máximo 25)
   const followers = recentEvents
     .filter(e => e.type === "follower")
     .slice(0, MAX_FOLLOWERS_DISPLAY)
@@ -198,6 +196,17 @@ export async function startEventsServer() {
   const app = express();
   app.use((req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); });
   app.get("/api/events", (req, res) => res.json(getEvents()));
+
+  // Endpoint del leaderboard
+  app.get("/api/leaderboard", (req, res) => {
+    const limit = Math.min(Number(req.query.limit) || 15, 50);
+    res.json({
+      leaderboard: getLeaderboard(limit),
+      stats: getStats(),
+      updatedAt: new Date().toISOString(),
+    });
+  });
+
   app.get("/health", (req, res) => res.json({ ok: true }));
   app.get("/debug", async (req, res) => {
     const badges = await fetchBadges(true).catch(() => []);
@@ -231,6 +240,13 @@ export async function startEventsServer() {
   const broadcasterId = await getUserId(clientId, token, channel);
   helixDebug.broadcasterId = broadcasterId;
   if (!broadcasterId) { lastError = "No se resolvió broadcaster_id"; return; }
+
+  // Seed opcional del leaderboard
+  if (process.env.SEED_LEADERBOARD === "true") {
+    seedFromFollowers(clientId, token, broadcasterId, 150).catch((err) =>
+      console.warn("[Leaderboard] Error en seed:", err.message)
+    );
+  }
 
   const helixPoll = async () => {
     await fetchFollowers(clientId, token, broadcasterId);
