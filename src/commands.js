@@ -11,13 +11,14 @@ import {
   formatTimeLeft,
 } from "./sheet.js";
 
-const MAX_LIST = 12; // máximo de insignias en una lista para no spamear
+const MAX_LIST = 12;
+const LEADERBOARD_API = "https://alertadropsmx-bot-followers-events-production.up.railway.app/api/leaderboard";
 
 /**
  * Construye el texto de respuesta para un comando
  * @returns {{ text: string, embed?: object }}
  */
-export async function handleCommand(cmd, args = []) {
+export async function handleCommand(cmd, args = [], username = null) {
   const badges = await fetchBadges();
   const command = cmd.toLowerCase().replace(/^!/, "");
 
@@ -25,7 +26,6 @@ export async function handleCommand(cmd, args = []) {
     case "insignias":
     case "activas":
     case "badges":
-    case "activas":
       return listActive(badges);
 
     case "expiran":
@@ -58,13 +58,59 @@ export async function handleCommand(cmd, args = []) {
       return listByCategory(badges, query);
     }
 
+    case "posicion":
+    case "posición":
+    case "ranking":
+    case "top":
+    case "tabla":
+    case "lugar":
+      return getPosition(username, args);
+
     case "ayuda":
     case "help":
     case "comandos":
       return helpText();
 
     default:
-      return null; // comando no reconocido
+      return null;
+  }
+}
+
+async function getPosition(username, args) {
+  try {
+    const res = await fetch(LEADERBOARD_API + "?limit=50");
+    if (!res.ok) throw new Error("API error");
+    const data = await res.json();
+    const board = data.leaderboard || [];
+
+    if (board.length === 0) {
+      return { text: "Aún no hay datos en la tabla. ¡Habla en el chat para aparecer!" };
+    }
+
+    // Si no especifican usuario, mostrar top 5 + su posición si aplica
+    const target = (args[0] || username || "").toLowerCase().replace(/^@/, "");
+
+    if (!target) {
+      const top = board.slice(0, 5).map((u, i) => `${i + 1}. ${u.username} — ${u.badgeCount}`).join(" | ");
+      return { text: `🏆 Top insignias: ${top}` };
+    }
+
+    const idx = board.findIndex((u) => u.username.toLowerCase() === target);
+    if (idx === -1) {
+      return {
+        text: `@${target} aún no aparece en la tabla. Habla en el chat para que te registremos 👀`,
+      };
+    }
+
+    const user = board[idx];
+    const pos = idx + 1;
+    const medal = pos === 1 ? "👑" : pos === 2 ? "🥈" : pos === 3 ? "🥉" : `#${pos}`;
+
+    return {
+      text: `${medal} @${user.username} está en el puesto ${pos} con ${user.badgeCount} insignias.`,
+    };
+  } catch (err) {
+    return { text: "No pude consultar la tabla en este momento. Intenta de nuevo en un rato." };
   }
 }
 
@@ -106,7 +152,6 @@ function listExpiring(badges) {
     };
   }
 
-  // Ordenar por las que terminan antes
   soon.sort((a, b) => (a.endsAt?.getTime() || 0) - (b.endsAt?.getTime() || 0));
 
   const list = soon
@@ -202,6 +247,7 @@ function helpText() {
     "!expiran / !pronto     → Las que terminan pronto",
     "!badge <nombre>        → Info detallada de una insignia",
     "!categoria <juego>     → Insignias de una categoría",
+    "!posicion / !ranking   → Tu puesto en la tabla de insignias",
     "!ayuda                 → Este mensaje",
   ].join("\n");
 
@@ -219,7 +265,7 @@ function helpText() {
  * Texto de anuncio automático (para cron)
  */
 export async function buildAnnouncement() {
-  const badges = await fetchBadges(true); // forzar refresh
+  const badges = await fetchBadges(true);
   const active = getActive(badges);
   const soon = getExpiringSoon(badges);
 
