@@ -4,7 +4,7 @@
 
 import tmi from "tmi.js";
 import { handleCommand, buildAnnouncement } from "./commands.js";
-import { queueUser } from "./leaderboard.js";
+import { queueUser, recordChatActivity } from "./leaderboard.js";
 
 let client = null;
 let announceTimer = null;
@@ -35,12 +35,15 @@ export function startTwitch() {
   client.on("message", async (chan, tags, message, self) => {
     if (self) return;
 
-    // Encolar para consulta real de earnedBadges (GQL)
     const username = tags.username || tags["display-name"];
     const displayName = tags["display-name"] || username;
+
+    // Registrar actividad (días consecutivos + tiempo)
+    recordChatActivity(username, displayName);
+
+    // Encolar para consulta de badges
     queueUser(username, displayName);
 
-    // Solo procesar comandos si empieza con !
     if (!message.startsWith("!")) return;
 
     const parts = message.trim().slice(1).split(/\s+/);
@@ -51,7 +54,6 @@ export function startTwitch() {
       const result = await handleCommand(cmd, args, username);
       if (!result) return;
 
-      // Twitch tiene límite de ~500 caracteres, cortamos si es muy largo
       let text = result.text;
       if (text.length > 480) {
         text = text.slice(0, 477) + "...";
@@ -70,14 +72,12 @@ export function startTwitch() {
     console.error("[Twitch] Error al conectar:", err.message);
   });
 
-  // Anuncios automáticos en Twitch
   const hours = Number(process.env.ANNOUNCE_HOURS) || 2;
   if (hours > 0) {
     const ms = hours * 60 * 60 * 1000;
     announceTimer = setInterval(async () => {
       try {
         const { text } = await buildAnnouncement();
-        // En Twitch mejor mensajes más cortos
         const short = text
           .replace(/\*\*/g, "")
           .split("\n")
