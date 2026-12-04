@@ -1,6 +1,6 @@
 /**
- * Leaderboard de insignias reales (earnedBadges via GQL Viewer Card)
- * + cola lenta para no rate-limitear
+ * Leaderboard de insignias reales + días consecutivos + actividad
+ * (basado en chat)
  */
 
 import fs from "fs";
@@ -11,9 +11,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_FILE = process.env.LEADERBOARD_PATH || path.join(__dirname, "..", "leaderboard.json");
 
 const GQL_URL = "https://gql.twitch.tv/gql";
-const CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"; // public web client id
+const CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 
-// Estructura: { username: { displayName, badgeCount, badges, lastSeen, lastChecked, messages } }
 let users = {};
 const queue = [];
 let processing = false;
@@ -50,16 +49,70 @@ setInterval(() => {
 process.on("SIGINT", save);
 process.on("SIGTERM", save);
 
+function todayKey() {
+  return new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+}
+
+function yesterdayKey() {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
 /**
- * Consulta GQL ViewerCard para obtener earnedBadges
+ * Registra actividad de chat (para días consecutivos y tiempo aproximado)
  */
+export function recordChatActivity(username, displayName) {
+  if (!username) return;
+  const key = username.toLowerCase();
+  const today = todayKey();
+  const yday = yesterdayKey();
+
+  const u = users[key] || {
+    displayName: displayName || username,
+    badgeCount: 0,
+    badges: [],
+    lastSeen: null,
+    lastChecked: null,
+    messages: 0,
+    consecutiveDays: 0,
+    lastActiveDay: null,
+    totalMinutes: 0,
+    lastMessageAt: null,
+  };
+
+  u.displayName = displayName || u.displayName;
+  u.messages = (u.messages || 0) + 1;
+  u.lastSeen = new Date().toISOString();
+
+  // Días consecutivos
+  if (u.lastActiveDay !== today) {
+    if (u.lastActiveDay === yday) {
+      u.consecutiveDays = (u.consecutiveDays || 0) + 1;
+    } else {
+      u.consecutiveDays = 1;
+    }
+    u.lastActiveDay = today;
+  }
+
+  // Tiempo aproximado (si habla cada cierto tiempo, sumamos minutos)
+  const now = Date.now();
+  if (u.lastMessageAt) {
+    const diffMin = (now - u.lastMessageAt) / 60000;
+    if (diffMin > 1 && diffMin < 30) {
+      u.totalMinutes = (u.totalMinutes || 0) + Math.min(Math.floor(diffMin), 10);
+    }
+  }
+  u.lastMessageAt = now;
+
+  users[key] = u;
+  dirty = true;
+}
+
 async function fetchEarnedBadges(channelLogin, userLogin) {
   const query = {
     operationName: "ViewerCard",
-    variables: {
-      channelLogin,
-      userLogin,
-    },
+    variables: { channelLogin, userLogin },
     query: `query ViewerCard($channelLogin: String!, $userLogin: String!) {
       channelViewer(channelLogin: $channelLogin, userLogin: $userLogin) {
         earnedBadges { setID version }
@@ -78,15 +131,14 @@ async function fetchEarnedBadges(channelLogin, userLogin) {
 
   if (!res.ok) throw new Error(`GQL ${res.status}`);
   const json = await res.json();
-  const badges = json?.data?.channelViewer?.earnedBadges || [];
-  return badges;
+  return json?.data?.channelViewer?.earnedBadges || [];
 }
 
 function shouldCheck(username) {
   const u = users[username.toLowerCase()];
   if (!u || !u.lastChecked) return true;
   const hours = (Date.now() - new Date(u.lastChecked).getTime()) / 36e5;
-  return hours > 6; // no reconsultar antes de 6 horas
+  return hours > 6;
 }
 
 async function processQueue() {
@@ -100,8 +152,8 @@ async function processQueue() {
     try {
       const badges = await fetchEarnedBadges(channel, username);
       const count = badges.length;
-
       const key = username.toLowerCase();
+
       const existing = users[key] || {
         displayName: displayName || username,
         badgeCount: 0,
@@ -109,6 +161,10 @@ async function processQueue() {
         lastSeen: null,
         lastChecked: null,
         messages: 0,
+        consecutiveDays: 0,
+        lastActiveDay: null,
+        totalMinutes: 0,
+        lastMessageAt: null,
       };
 
       existing.displayName = displayName || existing.displayName;
@@ -119,22 +175,17 @@ async function processQueue() {
 
       users[key] = existing;
       dirty = true;
-
-      console.log(`[Leaderboard] ${existing.displayName} → ${count} badges earned`);
+      console.log(`[Leaderboard] ${existing.displayName} → ${count} badges`);
     } catch (err) {
       console.warn(`[Leaderboard] Error GQL ${username}:`, err.message);
     }
 
-    // Pausa anti-rate-limit
     await new Promise((r) => setTimeout(r, 2500));
   }
 
   processing = false;
 }
 
-/**
- * Encola un usuario para consulta real de badges
- */
 export function queueUser(username, displayName, channel = process.env.TWITCH_CHANNEL || "alertadropsmx") {
   if (!username) return;
   const key = username.toLowerCase();
@@ -143,9 +194,6 @@ export function queueUser(username, displayName, channel = process.env.TWITCH_CH
   processQueue();
 }
 
-/**
- * Seed con lista de followers (Helix)
- */
 export async function seedFromFollowers(clientId, token, broadcasterId, max = 200) {
   console.log("[Leaderboard] Iniciando seed de followers...");
   let cursor = null;
@@ -164,10 +212,7 @@ export async function seedFromFollowers(clientId, token, broadcasterId, max = 20
       },
     });
 
-    if (!res.ok) {
-      console.warn("[Leaderboard] No se pudieron obtener followers");
-      break;
-    }
+    if (!res.ok) break;
 
     const data = await res.json();
     const list = data.data || [];
@@ -185,17 +230,53 @@ export async function seedFromFollowers(clientId, token, broadcasterId, max = 20
   console.log(`[Leaderboard] Seed encolado: ${total} followers`);
 }
 
-export function getLeaderboard(limit = 15) {
-  return Object.values(users)
+function formatMinutes(mins) {
+  if (!mins) return "0m";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+export function getLeaderboard(type = "badges", limit = 15) {
+  const list = Object.values(users);
+
+  if (type === "days") {
+    return list
+      .filter((u) => u.consecutiveDays > 0)
+      .sort((a, b) => b.consecutiveDays - a.consecutiveDays)
+      .slice(0, limit)
+      .map((u, i) => ({
+        rank: i + 1,
+        username: u.displayName,
+        value: u.consecutiveDays,
+        label: `${u.consecutiveDays} días`,
+      }));
+  }
+
+  if (type === "activity") {
+    return list
+      .filter((u) => u.totalMinutes > 0)
+      .sort((a, b) => b.totalMinutes - a.totalMinutes)
+      .slice(0, limit)
+      .map((u, i) => ({
+        rank: i + 1,
+        username: u.displayName,
+        value: u.totalMinutes,
+        label: formatMinutes(u.totalMinutes),
+      }));
+  }
+
+  // default: badges
+  return list
     .filter((u) => u.badgeCount > 0)
     .sort((a, b) => b.badgeCount - a.badgeCount)
     .slice(0, limit)
     .map((u, i) => ({
       rank: i + 1,
       username: u.displayName,
-      badgeCount: u.badgeCount,
+      value: u.badgeCount,
+      label: `${u.badgeCount}`,
       badges: u.badges || [],
-      lastChecked: u.lastChecked,
     }));
 }
 
@@ -204,6 +285,7 @@ export function getStats() {
   return {
     totalUsers: list.length,
     usersWithBadges: list.filter((u) => u.badgeCount > 0).length,
+    usersWithDays: list.filter((u) => u.consecutiveDays > 0).length,
     queueLength: queue.length,
   };
 }
