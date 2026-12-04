@@ -4,6 +4,7 @@
 
 import tmi from "tmi.js";
 import { handleCommand, buildAnnouncement } from "./commands.js";
+import { queueUser } from "./leaderboard.js";
 
 let client = null;
 let announceTimer = null;
@@ -33,6 +34,13 @@ export function startTwitch() {
 
   client.on("message", async (chan, tags, message, self) => {
     if (self) return;
+
+    // Encolar para consulta real de earnedBadges (GQL)
+    const username = tags.username || tags["display-name"];
+    const displayName = tags["display-name"] || username;
+    queueUser(username, displayName);
+
+    // Solo procesar comandos si empieza con !
     if (!message.startsWith("!")) return;
 
     const parts = message.trim().slice(1).split(/\s+/);
