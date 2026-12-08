@@ -1,13 +1,14 @@
 /**
  * Cliente de Twitch (tmi.js)
+ * Solo responde a comandos. Sin anuncios automáticos en chat.
+ * Sin consultas GQL de insignias de usuarios.
  */
 
 import tmi from "tmi.js";
-import { handleCommand, buildAnnouncement } from "./commands.js";
-import { queueUser, recordChatActivity } from "./leaderboard.js";
+import { handleCommand } from "./commands.js";
+import { recordChatActivity } from "./leaderboard.js";
 
 let client = null;
-let announceTimer = null;
 
 export function startTwitch() {
   const username = process.env.TWITCH_USERNAME;
@@ -38,11 +39,8 @@ export function startTwitch() {
     const username = tags.username || tags["display-name"];
     const displayName = tags["display-name"] || username;
 
-    // Registrar actividad (días consecutivos + tiempo)
+    // Solo registro local de actividad (no llama a Twitch)
     recordChatActivity(username, displayName);
-
-    // Encolar para consulta de badges
-    queueUser(username, displayName);
 
     if (!message.startsWith("!")) return;
 
@@ -72,30 +70,12 @@ export function startTwitch() {
     console.error("[Twitch] Error al conectar:", err.message);
   });
 
-  const hours = Number(process.env.ANNOUNCE_HOURS) || 2;
-  if (hours > 0) {
-    const ms = hours * 60 * 60 * 1000;
-    announceTimer = setInterval(async () => {
-      try {
-        const { text } = await buildAnnouncement();
-        const short = text
-          .replace(/\*\*/g, "")
-          .split("\n")
-          .slice(0, 8)
-          .join(" | ");
-        await client.say(`#${channel}`, short.slice(0, 480));
-        console.log("[Twitch] Anuncio automático enviado");
-      } catch (err) {
-        console.error("[Twitch] Error en anuncio:", err.message);
-      }
-    }, ms);
-  }
+  console.log("[Twitch] Solo comandos. Anuncios automáticos desactivados.");
 
   return client;
 }
 
 export function stopTwitch() {
-  if (announceTimer) clearInterval(announceTimer);
   if (client) {
     client.disconnect();
     client = null;
