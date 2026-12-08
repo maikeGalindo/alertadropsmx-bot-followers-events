@@ -1,6 +1,7 @@
 /**
- * Leaderboard de insignias reales + días consecutivos + actividad
- * (basado en chat)
+ * Leaderboard local (días consecutivos + actividad de chat)
+ * GQL de earnedBadges DESACTIVADO: no se consulta gql.twitch.tv
+ * (API interna no documentada — riesgo de suspensión)
  */
 
 import fs from "fs";
@@ -10,18 +11,14 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_FILE = process.env.LEADERBOARD_PATH || path.join(__dirname, "..", "leaderboard.json");
 
-const GQL_URL = "https://gql.twitch.tv/gql";
-const CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko";
-
 let users = {};
-const queue = [];
-let processing = false;
+let dirty = false;
 
 function load() {
   try {
     if (fs.existsSync(DATA_FILE)) {
       users = JSON.parse(fs.readFileSync(DATA_FILE, "utf-8"));
-      console.log(`[Leaderboard] Cargados ${Object.keys(users).length} usuarios`);
+      console.log(`[Leaderboard] Cargados ${Object.keys(users).length} usuarios (sin GQL)`);
     }
   } catch (err) {
     console.warn("[Leaderboard] Error al cargar:", err.message);
@@ -39,7 +36,6 @@ function save() {
   }
 }
 
-let dirty = false;
 setInterval(() => {
   if (dirty) {
     save();
@@ -50,7 +46,7 @@ process.on("SIGINT", save);
 process.on("SIGTERM", save);
 
 function todayKey() {
-  return new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+  return new Date().toISOString().slice(0, 10);
 }
 
 function yesterdayKey() {
@@ -60,7 +56,8 @@ function yesterdayKey() {
 }
 
 /**
- * Registra actividad de chat (para días consecutivos y tiempo aproximado)
+ * Registra actividad de chat local (días consecutivos + tiempo).
+ * No hace ninguna llamada a Twitch.
  */
 export function recordChatActivity(username, displayName) {
   if (!username) return;
@@ -85,7 +82,6 @@ export function recordChatActivity(username, displayName) {
   u.messages = (u.messages || 0) + 1;
   u.lastSeen = new Date().toISOString();
 
-  // Días consecutivos
   if (u.lastActiveDay !== today) {
     if (u.lastActiveDay === yday) {
       u.consecutiveDays = (u.consecutiveDays || 0) + 1;
@@ -95,7 +91,6 @@ export function recordChatActivity(username, displayName) {
     u.lastActiveDay = today;
   }
 
-  // Tiempo aproximado (si habla cada cierto tiempo, sumamos minutos)
   const now = Date.now();
   if (u.lastMessageAt) {
     const diffMin = (now - u.lastMessageAt) / 60000;
@@ -109,125 +104,12 @@ export function recordChatActivity(username, displayName) {
   dirty = true;
 }
 
-async function fetchEarnedBadges(channelLogin, userLogin) {
-  const query = {
-    operationName: "ViewerCard",
-    variables: { channelLogin, userLogin },
-    query: `query ViewerCard($channelLogin: String!, $userLogin: String!) {
-      channelViewer(channelLogin: $channelLogin, userLogin: $userLogin) {
-        earnedBadges { setID version }
-      }
-    }`,
-  };
+/** No-op. Consultas GQL desactivadas. */
+export function queueUser() {}
 
-  const res = await fetch(GQL_URL, {
-    method: "POST",
-    headers: {
-      "Client-ID": CLIENT_ID,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(query),
-  });
-
-  if (!res.ok) throw new Error(`GQL ${res.status}`);
-  const json = await res.json();
-  return json?.data?.channelViewer?.earnedBadges || [];
-}
-
-function shouldCheck(username) {
-  const u = users[username.toLowerCase()];
-  if (!u || !u.lastChecked) return true;
-  const hours = (Date.now() - new Date(u.lastChecked).getTime()) / 36e5;
-  return hours > 6;
-}
-
-async function processQueue() {
-  if (processing || queue.length === 0) return;
-  processing = true;
-
-  while (queue.length > 0) {
-    const { username, displayName, channel } = queue.shift();
-    if (!shouldCheck(username)) continue;
-
-    try {
-      const badges = await fetchEarnedBadges(channel, username);
-      const count = badges.length;
-      const key = username.toLowerCase();
-
-      const existing = users[key] || {
-        displayName: displayName || username,
-        badgeCount: 0,
-        badges: [],
-        lastSeen: null,
-        lastChecked: null,
-        messages: 0,
-        consecutiveDays: 0,
-        lastActiveDay: null,
-        totalMinutes: 0,
-        lastMessageAt: null,
-      };
-
-      existing.displayName = displayName || existing.displayName;
-      existing.badges = badges.map((b) => `${b.setID}/${b.version}`);
-      existing.badgeCount = count;
-      existing.lastChecked = new Date().toISOString();
-      existing.lastSeen = new Date().toISOString();
-
-      users[key] = existing;
-      dirty = true;
-      console.log(`[Leaderboard] ${existing.displayName} → ${count} badges`);
-    } catch (err) {
-      console.warn(`[Leaderboard] Error GQL ${username}:`, err.message);
-    }
-
-    await new Promise((r) => setTimeout(r, 2500));
-  }
-
-  processing = false;
-}
-
-export function queueUser(username, displayName, channel = process.env.TWITCH_CHANNEL || "alertadropsmx") {
-  if (!username) return;
-  const key = username.toLowerCase();
-  if (queue.some((q) => q.username.toLowerCase() === key)) return;
-  queue.push({ username, displayName, channel });
-  processQueue();
-}
-
-export async function seedFromFollowers(clientId, token, broadcasterId, max = 200) {
-  console.log("[Leaderboard] Iniciando seed de followers...");
-  let cursor = null;
-  let total = 0;
-
-  while (total < max) {
-    const url = new URL("https://api.twitch.tv/helix/channels/followers");
-    url.searchParams.set("broadcaster_id", broadcasterId);
-    url.searchParams.set("first", "100");
-    if (cursor) url.searchParams.set("after", cursor);
-
-    const res = await fetch(url, {
-      headers: {
-        "Client-ID": clientId,
-        Authorization: `Bearer ${token}`,
-      },
-    });
-
-    if (!res.ok) break;
-
-    const data = await res.json();
-    const list = data.data || [];
-    for (const f of list) {
-      if (total >= max) break;
-      queueUser(f.user_login, f.user_name);
-      total++;
-    }
-
-    cursor = data.pagination?.cursor;
-    if (!cursor || list.length === 0) break;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-
-  console.log(`[Leaderboard] Seed encolado: ${total} followers`);
+/** No-op. Seed desactivado. */
+export async function seedFromFollowers() {
+  console.log("[Leaderboard] Seed desactivado (GQL deshabilitado)");
 }
 
 function formatMinutes(mins) {
@@ -266,7 +148,7 @@ export function getLeaderboard(type = "badges", limit = 15) {
       }));
   }
 
-  // default: badges
+  // badges: solo datos viejos, no se actualiza
   return list
     .filter((u) => u.badgeCount > 0)
     .sort((a, b) => b.badgeCount - a.badgeCount)
@@ -286,8 +168,10 @@ export function getStats() {
     totalUsers: list.length,
     usersWithBadges: list.filter((u) => u.badgeCount > 0).length,
     usersWithDays: list.filter((u) => u.consecutiveDays > 0).length,
-    queueLength: queue.length,
+    queueLength: 0,
+    gqlDisabled: true,
   };
 }
 
 load();
+console.log("[Leaderboard] GQL desactivado. Solo actividad local de chat.");
