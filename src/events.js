@@ -17,9 +17,11 @@ let helixDebug = {};
 let currentWatch = [];
 let currentSubTicket = [];
 let currentUpcoming = [];
+let recentNewBadges = []; // últimas insignias nuevas con icon
 
 const MAX_EVENTS = 40;
 const MAX_FOLLOWERS_DISPLAY = 25;
+const MAX_NEW_BADGES = 5;
 const seenFollowers = new Set();
 const seenSubs = new Set();
 const seenBadges = new Set();
@@ -141,7 +143,21 @@ async function refreshBadges() {
       const key = b.slug || b.name.toLowerCase();
       if (!seenBadges.has(key)) {
         seenBadges.add(key);
-        pushEvent({ type: b.status === "upcoming" ? "upcoming" : "active", name: b.name });
+        const isNew = b.status === "active";
+        pushEvent({
+          type: isNew ? "active" : "upcoming",
+          name: b.name,
+          icon: b.image || ""
+        });
+        if (isNew) {
+          recentNewBadges.unshift({
+            name: b.name,
+            icon: b.image || "",
+            slug: key,
+            at: new Date().toISOString()
+          });
+          if (recentNewBadges.length > MAX_NEW_BADGES) recentNewBadges.length = MAX_NEW_BADGES;
+        }
       }
     }
   } catch (err) {
@@ -164,6 +180,12 @@ export function getEvents() {
   const subTicket = currentSubTicket.length ? currentSubTicket : [{ name: "—" }];
   const upcoming = currentUpcoming.length ? currentUpcoming : [{ name: "—" }];
 
+  const newBadges = recentNewBadges.slice(0, 3).map(b => ({
+    name: b.name,
+    icon: b.icon || "",
+    slug: b.slug
+  }));
+
   return {
     events: [],
     subs: subs.length ? subs : [{ name: "—" }],
@@ -172,6 +194,7 @@ export function getEvents() {
     subTicket,
     upcoming,
     active: watch,
+    newBadges,
     status: {
       followers: lastFollowers.length,
       subs: lastSubs.length,
@@ -179,6 +202,7 @@ export function getEvents() {
       watchCount: currentWatch.length,
       subTicketCount: currentSubTicket.length,
       upcomingCount: currentUpcoming.length,
+      newBadgesCount: newBadges.length,
       lastUpdate,
       error: lastError
     }
@@ -218,6 +242,7 @@ export async function startEventsServer() {
       watchNow: currentWatch.length,
       subTicketNow: currentSubTicket.length,
       upcomingNow: currentUpcoming.length,
+      newBadgesNow: recentNewBadges.length,
       followersTracked: seenFollowers.size,
       lastError,
       lastUpdate
@@ -241,8 +266,6 @@ export async function startEventsServer() {
   const broadcasterId = await getUserId(clientId, token, channel);
   helixDebug.broadcasterId = broadcasterId;
   if (!broadcasterId) { lastError = "No se resolvió broadcaster_id"; return; }
-
-  // Seed de followers DESACTIVADO (GQL deshabilitado)
 
   const helixPoll = async () => {
     await fetchFollowers(clientId, token, broadcasterId);
