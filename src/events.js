@@ -1,11 +1,11 @@
 /**
  * Twitch Helix + detección de nuevas insignias
  * Followers limitados a los últimos 25 únicos
- * + Leaderboard de badges / días / actividad
+ * Leaderboard GQL desactivado (solo actividad local)
  */
 
 import { fetchBadges } from "./sheet.js";
-import { getLeaderboard, getStats, seedFromFollowers } from "./leaderboard.js";
+import { getLeaderboard, getStats } from "./leaderboard.js";
 
 let lastFollowers = [];
 let lastSubs = [];
@@ -199,7 +199,7 @@ export async function startEventsServer() {
 
   app.get("/api/leaderboard", (req, res) => {
     const limit = Math.min(Number(req.query.limit) || 15, 50);
-    const type = req.query.type || "badges"; // badges | days | activity
+    const type = req.query.type || "badges";
     res.json({
       type,
       leaderboard: getLeaderboard(type, limit),
@@ -242,11 +242,7 @@ export async function startEventsServer() {
   helixDebug.broadcasterId = broadcasterId;
   if (!broadcasterId) { lastError = "No se resolvió broadcaster_id"; return; }
 
-  if (process.env.SEED_LEADERBOARD === "true") {
-    seedFromFollowers(clientId, token, broadcasterId, 150).catch((err) =>
-      console.warn("[Leaderboard] Error en seed:", err.message)
-    );
-  }
+  // Seed de followers DESACTIVADO (GQL deshabilitado)
 
   const helixPoll = async () => {
     await fetchFollowers(clientId, token, broadcasterId);
