@@ -29,7 +29,8 @@ export function startDiscord() {
     partials: [Partials.Channel],
   });
 
-  client.once("ready", () => {
+  // clientReady es el evento correcto en discord.js v14+ (ready está deprecado)
+  client.once("clientReady", () => {
     console.log(`[Discord] Conectado como ${client.user.tag}`);
   });
 
