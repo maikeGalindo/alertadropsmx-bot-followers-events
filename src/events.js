@@ -248,14 +248,20 @@ export async function startEventsServer() {
       lastUpdate
     });
   });
-  app.listen(port, "0.0.0.0", () => console.log(`[Events] :${port}`));
+
+  const server = app.listen(port, "0.0.0.0", () => console.log(`[Events] :${port}`));
+  server.on("error", (err) => {
+    console.error("[Events] Error al escuchar en el puerto:", err.message);
+  });
 
   const badgePoll = async () => {
     await refreshBadges();
     lastUpdate = new Date().toISOString();
   };
-  await badgePoll();
-  setInterval(badgePoll, 40_000);
+  await badgePoll().catch(err => console.error("[badgePoll]", err.message));
+  setInterval(() => {
+    badgePoll().catch(err => console.error("[badgePoll]", err.message));
+  }, 40_000);
 
   if (!clientId) return;
   let token = userToken;
@@ -271,6 +277,8 @@ export async function startEventsServer() {
     await fetchFollowers(clientId, token, broadcasterId);
     await fetchSubs(clientId, token, broadcasterId);
   };
-  await helixPoll();
-  setInterval(helixPoll, 40_000);
+  await helixPoll().catch(err => console.error("[helixPoll]", err.message));
+  setInterval(() => {
+    helixPoll().catch(err => console.error("[helixPoll]", err.message));
+  }, 40_000);
 }
