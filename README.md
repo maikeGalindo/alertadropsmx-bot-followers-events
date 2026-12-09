@@ -100,6 +100,11 @@ npm run dev
 | `REFRESH_MINUTES` | Cada cuántos minutos se refresca la base | `5` |
 | `ANNOUNCE_HOURS` | Cada cuántas horas se hace anuncio automático | `2` |
 | `EXPIRE_SOON_HOURS` | Horas para considerar “termina pronto” | `72` |
+| `TWITCH_CLIENT_ID` | Client ID de la app Twitch | — |
+| `TWITCH_CLIENT_SECRET` | Client Secret de la app Twitch | — |
+| `TWITCH_USER_TOKEN` | User token inicial (opcional si usas refresh) | — |
+| `TWITCH_REFRESH_TOKEN` | Refresh token (recomendado, no caduca cada 4h) | — |
+| `EVENTS_PORT` | Puerto del servidor de eventos | `3001` o `PORT` |
 
 ---
 
@@ -113,24 +118,37 @@ Incluye:
 - Nuevos **subs** (normales y gift)
 - **Nuevas insignias** detectadas automáticamente en el Google Sheet (las mismas que se publican en Discord)
 
+### Token Helix que no caduca cada 4 horas
+
+Los User Access Tokens duran ~4 horas. Para que el bot renueve automáticamente el token:
+
 1. Crea una aplicación en [Twitch Developer Console](https://dev.twitch.tv/console/apps).
-2. Agrega a tu `.env`:
+2. Genera un **User Access Token + Refresh Token** con los scopes:
+   - `moderator:read:followers`
+   - `channel:read:subscriptions`
+
+   Puedes usar [twitchtokengenerator.com](https://twitchtokengenerator.com/) (selecciona Authorization Code flow) o la CLI de Twitch (`twitch token -u -s "moderator:read:followers channel:read:subscriptions"`).
+
+3. Agrega a tu `.env` / variables de Railway:
 
 ```env
 TWITCH_CLIENT_ID=tu_client_id
 TWITCH_CLIENT_SECRET=tu_client_secret
-# Recomendado: user token del broadcaster con scopes
-# moderator:read:followers y channel:read:subscriptions
-TWITCH_USER_TOKEN=
+TWITCH_REFRESH_TOKEN=tu_refresh_token_aqui
+# TWITCH_USER_TOKEN=   ← opcional, el bot obtiene uno fresco al arrancar
 EVENTS_PORT=3001
 ```
 
-3. Reinicia el bot. Verás en consola:
+El bot renueva el access token automáticamente ~5 minutos antes de que expire. El refresh token no caduca (mientras no lo revoques).
+
+4. Reinicia el bot. Verás en consola algo como:
    ```
-   [Events] Servidor de eventos en http://localhost:3001/api/events
+   [Helix] Token inicial obtenido vía refresh token
+   [Helix] Token renovado. Expira en ~4h
+   [Events] :3001
    ```
 
-4. En el overlay (OBS Browser Source) puedes pasar la URL:
+5. En el overlay (OBS Browser Source) puedes pasar la URL:
    ```
    overlay.html?events=https://tu-servidor.com/api/events
    ```
@@ -145,7 +163,7 @@ Cuando se agrega o activa una insignia nueva en el Google Sheet, el bot la detec
 1. Sube este repositorio a GitHub.
 2. En [Railway](https://railway.app) → **New Project** → **Deploy from GitHub repo**.
 3. Selecciona el repositorio.
-4. En **Variables** agrega todas las de tu `.env` (las del `.env.example`).
+4. En **Variables** agrega todas las de tu `.env` (incluyendo `TWITCH_REFRESH_TOKEN`).
 5. Railway asigna automáticamente la variable `PORT`. El bot la usa para el servidor de eventos.
 6. Una vez desplegado, Railway te da una URL pública (ej. `https://alertadropsmx-bot-production.up.railway.app`).
 
@@ -168,7 +186,8 @@ alertadropsmx-bot/
 │   ├── sheet.js      ← lectura del Google Sheet
 │   ├── commands.js   ← lógica de comandos + anuncios
 │   ├── twitch.js     ← cliente Twitch (tmi.js)
-│   └── discord.js    ← cliente Discord (discord.js)
+│   ├── discord.js    ← cliente Discord (discord.js)
+│   └── events.js     ← servidor Helix + detección de insignias
 ├── .env.example
 ├── package.json
 └── README.md
@@ -182,3 +201,4 @@ alertadropsmx-bot/
 - El bot no necesita Google API Key: usa el CSV público.
 - Si el Sheet no está actualizado, el bot tampoco lo estará (refresca cada 5 min por defecto).
 - En Twitch los mensajes tienen límite de ~500 caracteres; el bot los recorta automáticamente.
+- Con `TWITCH_REFRESH_TOKEN` el token Helix se renueva solo y no necesitas regenerarlo cada 4 horas.
