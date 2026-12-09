@@ -3,6 +3,10 @@
  * Followers limitados a los últimos 25 únicos
  * Leaderboard GQL desactivado (solo actividad local)
  * Token Helix con renovación automática vía refresh token
+ *
+ * Detección de insignias nuevas:
+ * - Dispara cuando una insignia pasa a status "active"
+ *   (aunque antes estuviera como upcoming o no existiera)
  */
 
 import { fetchBadges } from "./sheet.js";
@@ -18,14 +22,17 @@ let helixDebug = {};
 let currentWatch = [];
 let currentSubTicket = [];
 let currentUpcoming = [];
-let recentNewBadges = []; // últimas insignias nuevas con icon
+let recentNewBadges = []; // últimas insignias que pasaron a active
 
 const MAX_EVENTS = 40;
 const MAX_FOLLOWERS_DISPLAY = 25;
 const MAX_NEW_BADGES = 5;
 const seenFollowers = new Set();
 const seenSubs = new Set();
-const seenBadges = new Set();
+
+// Mapa slug → último status conocido (para detectar cambios a active)
+const badgeStatus = new Map();
+let badgesBootstrapped = false;
 
 // Token management (refresh automático)
 let currentToken = null;
@@ -53,6 +60,10 @@ function isSubOrTicket(b) {
   return t.includes("sub") || t.includes("ticket");
 }
 
+function badgeKey(b) {
+  return (b.slug || b.name || "").toLowerCase().trim();
+}
+
 async function getAppToken(clientId, clientSecret) {
   const res = await fetch("https://id.twitch.tv/oauth2/token", {
     method: "POST",
@@ -63,10 +74,6 @@ async function getAppToken(clientId, clientSecret) {
   return (await res.json()).access_token;
 }
 
-/**
- * Renueva el user access token usando el refresh token.
- * Twitch puede devolver un nuevo refresh_token; lo actualizamos.
- */
 async function refreshUserToken(clientId, clientSecret, rt) {
   const res = await fetch("https://id.twitch.tv/oauth2/token", {
     method: "POST",
@@ -85,16 +92,12 @@ async function refreshUserToken(clientId, clientSecret, rt) {
   const data = await res.json();
   currentToken = data.access_token;
   if (data.refresh_token) refreshToken = data.refresh_token;
-  // Renovar 5 minutos antes de que expire
   tokenExpiresAt = Date.now() + Math.max((data.expires_in || 14400) - 300, 60) * 1000;
   console.log(`[Helix] Token renovado. Expira en ~${Math.round((data.expires_in || 0) / 3600)}h`);
   helixDebug.lastRefresh = new Date().toISOString();
   return currentToken;
 }
 
-/**
- * Devuelve un token válido. Si está por expirar y hay refresh token, lo renueva.
- */
 async function ensureValidToken(clientId, clientSecret) {
   if (refreshToken && Date.now() >= tokenExpiresAt) {
     try {
@@ -102,7 +105,7 @@ async function ensureValidToken(clientId, clientSecret) {
     } catch (err) {
       lastError = "Token refresh: " + err.message;
       console.warn("[Helix]", lastError);
-      return currentToken; // fallback al anterior aunque esté por vencer
+      return currentToken;
     }
   }
   return currentToken;
@@ -177,6 +180,26 @@ async function fetchSubs(clientId, token, broadcasterId) {
   } catch (err) { lastError = err.message; }
 }
 
+function addNewBadge(b) {
+  const key = badgeKey(b);
+  recentNewBadges = recentNewBadges.filter(x => x.slug !== key);
+  recentNewBadges.unshift({
+    name: b.name,
+    icon: b.image || "",
+    slug: key,
+    at: new Date().toISOString()
+  });
+  if (recentNewBadges.length > MAX_NEW_BADGES) recentNewBadges.length = MAX_NEW_BADGES;
+
+  pushEvent({
+    type: "active",
+    name: b.name,
+    icon: b.image || ""
+  });
+
+  console.log(`[Events] Nueva insignia activa: ${b.name} (${key})`);
+}
+
 async function refreshBadges() {
   try {
     const badges = await fetchBadges(true);
@@ -190,29 +213,36 @@ async function refreshBadges() {
     currentSubTicket = subTicket.slice(-8).reverse().map(b => ({ name: b.name }));
     currentUpcoming = upcoming.slice(-6).reverse().map(b => ({ name: b.name }));
 
-    for (const b of [...active, ...upcoming]) {
-      const key = b.slug || b.name.toLowerCase();
-      if (!seenBadges.has(key)) {
-        seenBadges.add(key);
-        const isNew = b.status === "active";
-        pushEvent({
-          type: isNew ? "active" : "upcoming",
-          name: b.name,
-          icon: b.image || ""
-        });
-        if (isNew) {
-          recentNewBadges.unshift({
-            name: b.name,
-            icon: b.image || "",
-            slug: key,
-            at: new Date().toISOString()
-          });
-          if (recentNewBadges.length > MAX_NEW_BADGES) recentNewBadges.length = MAX_NEW_BADGES;
-        }
+    const relevant = [...active, ...upcoming];
+
+    if (!badgesBootstrapped) {
+      // Primera carga: solo registrar status, no disparar alertas de todo lo que ya está activo
+      for (const b of relevant) {
+        const key = badgeKey(b);
+        if (key) badgeStatus.set(key, b.status);
       }
+      badgesBootstrapped = true;
+      console.log(`[Events] Bootstrap badges: ${badgeStatus.size} registradas (sin alertas)`);
+      return;
+    }
+
+    for (const b of relevant) {
+      const key = badgeKey(b);
+      if (!key) continue;
+
+      const prev = badgeStatus.get(key);
+      const nowActive = b.status === "active";
+
+      // Disparar solo cuando pasa a active (desde upcoming, inactive o nuevo)
+      if (nowActive && prev !== "active") {
+        addNewBadge(b);
+      }
+
+      badgeStatus.set(key, b.status);
     }
   } catch (err) {
     lastError = err.message;
+    console.warn("[Events] Error refreshBadges:", err.message);
   }
 }
 
@@ -254,6 +284,7 @@ export function getEvents() {
       subTicketCount: currentSubTicket.length,
       upcomingCount: currentUpcoming.length,
       newBadgesCount: newBadges.length,
+      badgesTracked: badgeStatus.size,
       lastUpdate,
       error: lastError
     }
@@ -292,10 +323,13 @@ export async function startEventsServer() {
       helix: helixDebug,
       tokenExpiresInMin: tokenExpiresAt ? Math.round((tokenExpiresAt - Date.now()) / 60000) : null,
       badgesLoaded: badges.length,
+      badgesTracked: badgeStatus.size,
+      badgesBootstrapped,
       watchNow: currentWatch.length,
       subTicketNow: currentSubTicket.length,
       upcomingNow: currentUpcoming.length,
       newBadgesNow: recentNewBadges.length,
+      recentNew: recentNewBadges.slice(0, 3),
       followersTracked: seenFollowers.size,
       lastError,
       lastUpdate
@@ -321,7 +355,6 @@ export async function startEventsServer() {
     return;
   }
 
-  // Preferir refresh token si existe (nunca caduca cada 4h)
   if (refreshTokenEnv && clientSecret) {
     refreshToken = refreshTokenEnv;
     try {
@@ -335,7 +368,6 @@ export async function startEventsServer() {
     currentToken = userToken || null;
   }
 
-  // Fallback a App Token solo si no hay user token (no sirve para followers/subs)
   if (!currentToken && clientSecret) {
     try {
       currentToken = await getAppToken(clientId, clientSecret);
