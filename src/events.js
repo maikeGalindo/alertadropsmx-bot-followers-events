@@ -2,6 +2,7 @@
  * Twitch Helix + detección de nuevas insignias
  * Followers limitados a los últimos 25 únicos
  * Leaderboard GQL desactivado (solo actividad local)
+ * Token Helix con renovación automática vía refresh token
  */
 
 import { fetchBadges } from "./sheet.js";
@@ -25,6 +26,11 @@ const MAX_NEW_BADGES = 5;
 const seenFollowers = new Set();
 const seenSubs = new Set();
 const seenBadges = new Set();
+
+// Token management (refresh automático)
+let currentToken = null;
+let refreshToken = null;
+let tokenExpiresAt = 0; // ms timestamp
 
 function pushEvent(event) {
   const key = `${event.type}|${event.name}`;
@@ -55,6 +61,51 @@ async function getAppToken(clientId, clientSecret) {
   });
   if (!res.ok) throw new Error("No se pudo obtener App Token");
   return (await res.json()).access_token;
+}
+
+/**
+ * Renueva el user access token usando el refresh token.
+ * Twitch puede devolver un nuevo refresh_token; lo actualizamos.
+ */
+async function refreshUserToken(clientId, clientSecret, rt) {
+  const res = await fetch("https://id.twitch.tv/oauth2/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      grant_type: "refresh_token",
+      refresh_token: rt,
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`Refresh falló (${res.status}): ${body.slice(0, 180)}`);
+  }
+  const data = await res.json();
+  currentToken = data.access_token;
+  if (data.refresh_token) refreshToken = data.refresh_token;
+  // Renovar 5 minutos antes de que expire
+  tokenExpiresAt = Date.now() + Math.max((data.expires_in || 14400) - 300, 60) * 1000;
+  console.log(`[Helix] Token renovado. Expira en ~${Math.round((data.expires_in || 0) / 3600)}h`);
+  helixDebug.lastRefresh = new Date().toISOString();
+  return currentToken;
+}
+
+/**
+ * Devuelve un token válido. Si está por expirar y hay refresh token, lo renueva.
+ */
+async function ensureValidToken(clientId, clientSecret) {
+  if (refreshToken && Date.now() >= tokenExpiresAt) {
+    try {
+      return await refreshUserToken(clientId, clientSecret, refreshToken);
+    } catch (err) {
+      lastError = "Token refresh: " + err.message;
+      console.warn("[Helix]", lastError);
+      return currentToken; // fallback al anterior aunque esté por vencer
+    }
+  }
+  return currentToken;
 }
 
 async function getUserId(clientId, token, login) {
@@ -212,6 +263,7 @@ export function getEvents() {
 export async function startEventsServer() {
   const clientId = process.env.TWITCH_CLIENT_ID;
   const clientSecret = process.env.TWITCH_CLIENT_SECRET;
+  const refreshTokenEnv = process.env.TWITCH_REFRESH_TOKEN;
   let userToken = cleanToken(process.env.TWITCH_USER_TOKEN);
   const channel = (process.env.TWITCH_CHANNEL || "alertadropsmx").toLowerCase();
   const port = Number(process.env.PORT) || Number(process.env.EVENTS_PORT) || 3001;
@@ -236,8 +288,9 @@ export async function startEventsServer() {
   app.get("/debug", async (req, res) => {
     const badges = await fetchBadges(true).catch(() => []);
     res.json({
-      env: { hasClientId: !!clientId, hasClientSecret: !!clientSecret, hasUserToken: !!userToken, channel, port },
+      env: { hasClientId: !!clientId, hasClientSecret: !!clientSecret, hasUserToken: !!userToken, hasRefreshToken: !!refreshToken, channel, port },
       helix: helixDebug,
+      tokenExpiresInMin: tokenExpiresAt ? Math.round((tokenExpiresAt - Date.now()) / 60000) : null,
       badgesLoaded: badges.length,
       watchNow: currentWatch.length,
       subTicketNow: currentSubTicket.length,
@@ -263,17 +316,53 @@ export async function startEventsServer() {
     badgePoll().catch(err => console.error("[badgePoll]", err.message));
   }, 40_000);
 
-  if (!clientId) return;
-  let token = userToken;
-  if (!token && clientSecret) {
-    try { token = await getAppToken(clientId, clientSecret); } catch (err) { lastError = err.message; return; }
+  if (!clientId) {
+    console.warn("[Events] Falta TWITCH_CLIENT_ID. Solo nuevas insignias.");
+    return;
   }
-  if (!token) return;
-  const broadcasterId = await getUserId(clientId, token, channel);
+
+  // Preferir refresh token si existe (nunca caduca cada 4h)
+  if (refreshTokenEnv && clientSecret) {
+    refreshToken = refreshTokenEnv;
+    try {
+      currentToken = await refreshUserToken(clientId, clientSecret, refreshToken);
+      console.log("[Helix] Token inicial obtenido vía refresh token");
+    } catch (err) {
+      console.warn("[Helix] No se pudo usar refresh token inicial:", err.message);
+      currentToken = userToken || null;
+    }
+  } else {
+    currentToken = userToken || null;
+  }
+
+  // Fallback a App Token solo si no hay user token (no sirve para followers/subs)
+  if (!currentToken && clientSecret) {
+    try {
+      currentToken = await getAppToken(clientId, clientSecret);
+      console.log("[Helix] Usando App Access Token (solo endpoints públicos)");
+    } catch (err) {
+      lastError = err.message;
+      console.warn("[Helix]", lastError);
+      return;
+    }
+  }
+
+  if (!currentToken) {
+    console.warn("[Events] Sin token Helix. Solo nuevas insignias.");
+    return;
+  }
+
+  const broadcasterId = await getUserId(clientId, currentToken, channel);
   helixDebug.broadcasterId = broadcasterId;
-  if (!broadcasterId) { lastError = "No se resolvió broadcaster_id"; return; }
+  if (!broadcasterId) {
+    lastError = "No se resolvió broadcaster_id";
+    console.warn("[Events]", lastError);
+    return;
+  }
 
   const helixPoll = async () => {
+    const token = await ensureValidToken(clientId, clientSecret);
+    if (!token) return;
     await fetchFollowers(clientId, token, broadcasterId);
     await fetchSubs(clientId, token, broadcasterId);
   };
