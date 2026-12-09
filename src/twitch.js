@@ -33,6 +33,10 @@ export function startTwitch() {
     console.log(`[Twitch] Conectado a ${addr}:${port} → #${channel}`);
   });
 
+  client.on("error", (err) => {
+    console.error("[Twitch] Client error:", err.message || err);
+  });
+
   client.on("message", async (chan, tags, message, self) => {
     if (self) return;
 
