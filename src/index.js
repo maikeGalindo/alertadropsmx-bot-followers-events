@@ -9,6 +9,16 @@ import { startTwitch, stopTwitch } from "./twitch.js";
 import { startDiscord, stopDiscord } from "./discord.js";
 import { startEventsServer } from "./events.js";
 
+// Handlers globales para evitar crashes por errores no atrapados
+process.on("unhandledRejection", (reason, promise) => {
+  console.error("[UnhandledRejection]", reason);
+});
+
+process.on("uncaughtException", (err) => {
+  console.error("[UncaughtException]", err);
+  // No hacemos exit para que Railway no reinicie en bucle por errores recuperables
+});
+
 async function main() {
   console.log("═══════════════════════════════════════");
   console.log("  AlertaDropsMX Bot  –  iniciando...");
