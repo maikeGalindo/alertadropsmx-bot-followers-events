@@ -33,6 +33,10 @@ export function startDiscord() {
     console.log(`[Discord] Conectado como ${client.user.tag}`);
   });
 
+  client.on("error", (err) => {
+    console.error("[Discord] Client error:", err.message);
+  });
+
   client.on("messageCreate", async (message) => {
     if (message.author.bot) return;
 
@@ -72,18 +76,21 @@ export function startDiscord() {
     const ms = hours * 60 * 60 * 1000;
     // Esperar un poco a que el cliente esté listo
     setTimeout(() => {
-      announceTimer = setInterval(async () => {
-        try {
-          const channel = await client.channels.fetch(channelId);
-          if (!channel || !channel.isTextBased()) return;
+      announceTimer = setInterval(() => {
+        (async () => {
+          try {
+            if (!client) return;
+            const channel = await client.channels.fetch(channelId);
+            if (!channel || !channel.isTextBased()) return;
 
-          const { embed } = await buildAnnouncement();
-          const e = new EmbedBuilder(embed);
-          await channel.send({ embeds: [e] });
-          console.log("[Discord] Anuncio automático enviado");
-        } catch (err) {
-          console.error("[Discord] Error en anuncio:", err.message);
-        }
+            const { embed } = await buildAnnouncement();
+            const e = new EmbedBuilder(embed);
+            await channel.send({ embeds: [e] });
+            console.log("[Discord] Anuncio automático enviado");
+          } catch (err) {
+            console.error("[Discord] Error en anuncio:", err.message);
+          }
+        })().catch(err => console.error("[Discord announce interval]", err.message));
       }, ms);
     }, 15000);
   }
