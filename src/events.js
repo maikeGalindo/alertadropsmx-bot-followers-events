@@ -5,8 +5,8 @@
  * Token Helix con renovación automática vía refresh token
  *
  * Detección de insignias nuevas:
- * - Dispara cuando una insignia pasa a status "active"
- *   (aunque antes estuviera como upcoming o no existiera)
+ * - Cuando el status pasa a "active"
+ * - En el arranque: las que tienen isNew=TRUE o empezaron en las últimas 12h
  */
 
 import { fetchBadges } from "./sheet.js";
@@ -27,6 +27,7 @@ let recentNewBadges = []; // últimas insignias que pasaron a active
 const MAX_EVENTS = 40;
 const MAX_FOLLOWERS_DISPLAY = 25;
 const MAX_NEW_BADGES = 5;
+const RECENT_HOURS = 12; // horas hacia atrás para considerar "nueva" en el bootstrap
 const seenFollowers = new Set();
 const seenSubs = new Set();
 
@@ -62,6 +63,12 @@ function isSubOrTicket(b) {
 
 function badgeKey(b) {
   return (b.slug || b.name || "").toLowerCase().trim();
+}
+
+function startedRecently(b, hours = RECENT_HOURS) {
+  if (!b.startsAt || !(b.startsAt instanceof Date) || Number.isNaN(b.startsAt.getTime())) return false;
+  const diffH = (Date.now() - b.startsAt.getTime()) / (1000 * 60 * 60);
+  return diffH >= 0 && diffH <= hours;
 }
 
 async function getAppToken(clientId, clientSecret) {
@@ -216,13 +223,23 @@ async function refreshBadges() {
     const relevant = [...active, ...upcoming];
 
     if (!badgesBootstrapped) {
-      // Primera carga: solo registrar status, no disparar alertas de todo lo que ya está activo
+      // Registrar todo
       for (const b of relevant) {
         const key = badgeKey(b);
         if (key) badgeStatus.set(key, b.status);
       }
+
+      // En el arranque: mostrar las activas marcadas isNew o que empezaron en las últimas RECENT_HOURS
+      const recent = active
+        .filter(b => b.isNew || startedRecently(b))
+        .sort((a, b) => (b.startsAt?.getTime() || 0) - (a.startsAt?.getTime() || 0))
+        .slice(0, MAX_NEW_BADGES);
+
+      // Las más nuevas primero
+      recent.reverse().forEach(addNewBadge);
+
       badgesBootstrapped = true;
-      console.log(`[Events] Bootstrap badges: ${badgeStatus.size} registradas (sin alertas)`);
+      console.log(`[Events] Bootstrap: ${badgeStatus.size} registradas, ${recentNewBadges.length} nuevas mostradas`);
       return;
     }
 
@@ -233,7 +250,7 @@ async function refreshBadges() {
       const prev = badgeStatus.get(key);
       const nowActive = b.status === "active";
 
-      // Disparar solo cuando pasa a active (desde upcoming, inactive o nuevo)
+      // Disparar cuando pasa a active (desde upcoming, inactive o nuevo)
       if (nowActive && prev !== "active") {
         addNewBadge(b);
       }
