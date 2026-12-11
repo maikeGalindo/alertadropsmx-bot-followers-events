@@ -1,7 +1,7 @@
 /**
  * Leaderboard local (días consecutivos + actividad de chat)
- * GQL de earnedBadges DESACTIVADO: no se consulta gql.twitch.tv
- * (API interna no documentada — riesgo de suspensión)
+ * + badge counts de peepebot.xyz solo para followers del canal
+ * GQL de Twitch DESACTIVADO
  */
 
 import fs from "fs";
@@ -14,11 +14,15 @@ const DATA_FILE = process.env.LEADERBOARD_PATH || path.join(__dirname, "..", "le
 let users = {};
 let dirty = false;
 
+const PEEPE_BASE = "https://peepebot.xyz/api/v1/users";
+const CHECK_INTERVAL_MS = 25_000; // un usuario cada ~25s para no abusar
+const MIN_RECHECK_MS = 6 * 60 * 60 * 1000; // re-checkear cada 6h
+
 function load() {
   try {
     if (fs.existsSync(DATA_FILE)) {
       users = JSON.parse(fs.readFileSync(DATA_FILE, "utf-8"));
-      console.log(`[Leaderboard] Cargados ${Object.keys(users).length} usuarios (sin GQL)`);
+      console.log(`[Leaderboard] Cargados ${Object.keys(users).length} usuarios`);
     }
   } catch (err) {
     console.warn("[Leaderboard] Error al cargar:", err.message);
@@ -55,9 +59,45 @@ function yesterdayKey() {
   return d.toISOString().slice(0, 10);
 }
 
+function ensureUser(key, displayName) {
+  if (!users[key]) {
+    users[key] = {
+      displayName: displayName || key,
+      badgeCount: 0,
+      badges: [],
+      lastSeen: null,
+      lastChecked: null,
+      lastBadgeCheck: null,
+      messages: 0,
+      consecutiveDays: 0,
+      lastActiveDay: null,
+      totalMinutes: 0,
+      lastMessageAt: null,
+      isFollower: false,
+      avatar: null,
+      rarest: null,
+      peepeRank: null,
+    };
+  }
+  return users[key];
+}
+
 /**
- * Registra actividad de chat local (días consecutivos + tiempo).
- * No hace ninguna llamada a Twitch.
+ * Registra un follower del canal (desde Helix).
+ * Solo estos aparecen en el leaderboard de insignias.
+ */
+export function registerFollower(login, displayName) {
+  if (!login) return;
+  const key = login.toLowerCase();
+  const u = ensureUser(key, displayName);
+  u.displayName = displayName || u.displayName;
+  u.isFollower = true;
+  u.lastSeen = u.lastSeen || new Date().toISOString();
+  dirty = true;
+}
+
+/**
+ * Registra actividad de chat local.
  */
 export function recordChatActivity(username, displayName) {
   if (!username) return;
@@ -65,18 +105,7 @@ export function recordChatActivity(username, displayName) {
   const today = todayKey();
   const yday = yesterdayKey();
 
-  const u = users[key] || {
-    displayName: displayName || username,
-    badgeCount: 0,
-    badges: [],
-    lastSeen: null,
-    lastChecked: null,
-    messages: 0,
-    consecutiveDays: 0,
-    lastActiveDay: null,
-    totalMinutes: 0,
-    lastMessageAt: null,
-  };
+  const u = ensureUser(key, displayName);
 
   u.displayName = displayName || u.displayName;
   u.messages = (u.messages || 0) + 1;
@@ -100,17 +129,77 @@ export function recordChatActivity(username, displayName) {
   }
   u.lastMessageAt = now;
 
-  users[key] = u;
   dirty = true;
 }
 
-/** No-op. Consultas GQL desactivadas. */
+/** No-op. GQL desactivado. */
 export function queueUser() {}
 
-/** No-op. Seed desactivado. */
+/** No-op. */
 export async function seedFromFollowers() {
-  console.log("[Leaderboard] Seed desactivado (GQL deshabilitado)");
+  console.log("[Leaderboard] Seed vía registerFollower desde Helix");
 }
+
+async function fetchPeepeUser(login) {
+  try {
+    const res = await fetch(`${PEEPE_BASE}/${encodeURIComponent(login)}?lang=es`, {
+      headers: { "User-Agent": "AlertaDropsMX-Bot/1.0 (personal)" },
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!data.ok) return null;
+    return {
+      total: data.total || 0,
+      rank: data.rank || null,
+      avatar: data.avatar || null,
+      display: data.display || login,
+      rarest: data.rarest ? {
+        title: data.rarest.title,
+        image: data.rarest.image_url,
+        slug: data.rarest.slug,
+      } : null,
+    };
+  } catch (err) {
+    console.warn(`[Peepe] Error ${login}:`, err.message);
+    return null;
+  }
+}
+
+async function checkNextUser() {
+  const now = Date.now();
+  // Priorizar followers que no se han chequeado o hace mucho
+  const candidates = Object.entries(users)
+    .filter(([, u]) => u.isFollower)
+    .map(([key, u]) => ({
+      key,
+      last: u.lastBadgeCheck ? new Date(u.lastBadgeCheck).getTime() : 0,
+    }))
+    .filter((c) => now - c.last > MIN_RECHECK_MS)
+    .sort((a, b) => a.last - b.last);
+
+  if (candidates.length === 0) return;
+
+  const { key } = candidates[0];
+  const info = await fetchPeepeUser(key);
+  const u = users[key];
+  if (!u) return;
+
+  u.lastBadgeCheck = new Date().toISOString();
+  if (info) {
+    u.badgeCount = info.total;
+    u.avatar = info.avatar;
+    u.rarest = info.rarest;
+    u.peepeRank = info.rank;
+    if (info.display) u.displayName = info.display;
+  }
+  dirty = true;
+}
+
+// Arrancar el ciclo de actualización de badges
+setInterval(() => {
+  checkNextUser().catch((err) => console.warn("[Leaderboard] checkNext:", err.message));
+}, CHECK_INTERVAL_MS);
 
 function formatMinutes(mins) {
   if (!mins) return "0m";
@@ -132,6 +221,7 @@ export function getLeaderboard(type = "badges", limit = 15) {
         username: u.displayName,
         value: u.consecutiveDays,
         label: `${u.consecutiveDays} días`,
+        badgeCount: u.badgeCount || 0,
       }));
   }
 
@@ -145,33 +235,40 @@ export function getLeaderboard(type = "badges", limit = 15) {
         username: u.displayName,
         value: u.totalMinutes,
         label: formatMinutes(u.totalMinutes),
+        badgeCount: u.badgeCount || 0,
       }));
   }
 
-  // badges: solo datos viejos, no se actualiza
+  // badges: solo followers, ordenados por total de peepebot
   return list
-    .filter((u) => u.badgeCount > 0)
-    .sort((a, b) => b.badgeCount - a.badgeCount)
+    .filter((u) => u.isFollower && (u.badgeCount || 0) > 0)
+    .sort((a, b) => (b.badgeCount || 0) - (a.badgeCount || 0))
     .slice(0, limit)
     .map((u, i) => ({
       rank: i + 1,
       username: u.displayName,
       value: u.badgeCount,
+      badgeCount: u.badgeCount,
       label: `${u.badgeCount}`,
-      badges: u.badges || [],
+      avatar: u.avatar || null,
+      rarest: u.rarest || null,
+      peepeRank: u.peepeRank || null,
     }));
 }
 
 export function getStats() {
   const list = Object.values(users);
+  const followers = list.filter((u) => u.isFollower);
   return {
     totalUsers: list.length,
-    usersWithBadges: list.filter((u) => u.badgeCount > 0).length,
+    followersTracked: followers.length,
+    usersWithBadges: followers.filter((u) => u.badgeCount > 0).length,
     usersWithDays: list.filter((u) => u.consecutiveDays > 0).length,
     queueLength: 0,
     gqlDisabled: true,
+    source: "peepebot (followers only)",
   };
 }
 
 load();
-console.log("[Leaderboard] GQL desactivado. Solo actividad local de chat.");
+console.log("[Leaderboard] GQL desactivado. Badges desde peepebot solo para followers.");

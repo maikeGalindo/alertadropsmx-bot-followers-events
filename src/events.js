@@ -10,7 +10,7 @@
  */
 
 import { fetchBadges } from "./sheet.js";
-import { getLeaderboard, getStats } from "./leaderboard.js";
+import { getLeaderboard, getStats, registerFollower } from "./leaderboard.js";
 
 let lastFollowers = [];
 let lastSubs = [];
@@ -142,6 +142,13 @@ async function fetchFollowers(clientId, token, broadcasterId) {
     if (data.data) {
       lastFollowers = data.data.map((f) => ({ name: f.user_name || f.user_login }));
 
+      // Registrar followers para el leaderboard de badges
+      for (const f of data.data) {
+        const login = f.user_login || f.user_name;
+        const display = f.user_name || f.user_login;
+        if (login) registerFollower(login, display);
+      }
+
       let added = 0;
       for (const f of lastFollowers) {
         const key = f.name.toLowerCase();
@@ -160,6 +167,36 @@ async function fetchFollowers(clientId, token, broadcasterId) {
       }
     }
   } catch (err) { lastError = err.message; }
+}
+
+async function scanAllFollowers(clientId, token, broadcasterId) {
+  let cursor = null;
+  let total = 0;
+  const maxPages = 10; // hasta ~1000 followers
+  for (let page = 0; page < maxPages; page++) {
+    try {
+      let url = `https://api.twitch.tv/helix/channels/followers?broadcaster_id=${broadcasterId}&first=100`;
+      if (cursor) url += `&after=${cursor}`;
+      const res = await fetch(url, {
+        headers: { "Client-ID": clientId, Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) break;
+      const data = await res.json();
+      if (!data.data || data.data.length === 0) break;
+      for (const f of data.data) {
+        const login = f.user_login || f.user_name;
+        const display = f.user_name || login;
+        if (login) registerFollower(login, display);
+        total++;
+      }
+      cursor = data.pagination?.cursor;
+      if (!cursor) break;
+    } catch (err) {
+      console.warn("[Followers scan]", err.message);
+      break;
+    }
+  }
+  if (total > 0) console.log(`[Followers] Escaneados ${total} followers para leaderboard`);
 }
 
 async function fetchSubs(clientId, token, broadcasterId) {
@@ -419,4 +456,13 @@ export async function startEventsServer() {
   setInterval(() => {
     helixPoll().catch(err => console.error("[helixPoll]", err.message));
   }, 40_000);
+
+  // Escaneo completo de followers cada 45 min para alimentar el leaderboard
+  const fullScan = async () => {
+    const token = await ensureValidToken(clientId, clientSecret);
+    if (!token) return;
+    await scanAllFollowers(clientId, token, broadcasterId);
+  };
+  setTimeout(() => fullScan().catch(e => console.warn("[fullScan]", e.message)), 15_000);
+  setInterval(() => fullScan().catch(e => console.warn("[fullScan]", e.message)), 45 * 60 * 1000);
 }
