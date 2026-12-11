@@ -78,35 +78,40 @@ export async function handleCommand(cmd, args = [], username = null) {
 
 async function getPosition(username, args) {
   try {
-    const res = await fetch(LEADERBOARD_API + "?limit=25");
-    if (!res.ok) throw new Error("API error");
-    const data = await res.json();
-    const board = data.leaderboard || [];
-
-    if (board.length === 0) {
-      return { text: "Aún no hay datos en el top. Los followers se van actualizando poco a poco." };
-    }
-
     const target = (args[0] || username || "").toLowerCase().replace(/^@/, "");
 
+    // Si no hay target, mostrar top 5
     if (!target) {
+      const res = await fetch(LEADERBOARD_API + "?limit=25");
+      if (!res.ok) throw new Error("API error");
+      const data = await res.json();
+      const board = data.leaderboard || [];
+      if (board.length === 0) {
+        return { text: "Aún no hay datos en el top. Los followers se van actualizando poco a poco." };
+      }
       const top = board.slice(0, 5).map((u, i) => `${i + 1}. ${u.username} — ${u.badgeCount}`).join(" | ");
       return { text: `🏆 Top followers: ${top}` };
     }
 
-    const idx = board.findIndex((u) => (u.username || "").toLowerCase() === target);
-    if (idx === -1) {
+    // Buscar puesto real (aunque no esté en top 25)
+    const rankUrl = LEADERBOARD_API.replace("/api/leaderboard", "/api/rank") + "?user=" + encodeURIComponent(target);
+    const res = await fetch(rankUrl);
+    if (!res.ok) throw new Error("rank API error");
+    const data = await res.json();
+    const info = data.rank;
+
+    if (!info) {
       return {
-        text: `@${target} no está en el top 25 del canal (o aún no se ha actualizado su conteo de insignias).`,
+        text: `@${target} aún no tiene datos de insignias (o no es follower / no se ha actualizado).`,
       };
     }
 
-    const user = board[idx];
-    const pos = idx + 1;
+    const pos = info.rank;
     const medal = pos === 1 ? "👑" : pos === 2 ? "🥈" : pos === 3 ? "🥉" : `#${pos}`;
+    const total = info.total ? ` de ${info.total}` : "";
 
     return {
-      text: `${medal} @${user.username} está en el puesto ${pos} del canal con ${user.badgeCount} insignias.`,
+      text: `${medal} @${info.username} está en el puesto ${pos}${total} del canal con ${info.badgeCount} insignias.`,
     };
   } catch (err) {
     return { text: "No pude consultar la tabla en este momento. Intenta de nuevo en un rato." };

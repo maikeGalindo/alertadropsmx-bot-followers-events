@@ -10,7 +10,7 @@
  */
 
 import { fetchBadges } from "./sheet.js";
-import { getLeaderboard, getStats, registerFollower } from "./leaderboard.js";
+import { getLeaderboard, getStats, registerFollower, getUserRank } from "./leaderboard.js";
 
 let lastFollowers = [];
 let lastSubs = [];
@@ -365,6 +365,17 @@ export async function startEventsServer() {
       type: "badges",
       leaderboard: getLeaderboard("badges", limit),
       stats: getStats(),
+      updatedAt: new Date().toISOString(),
+    });
+  });
+
+  app.get("/api/rank", (req, res) => {
+    const user = (req.query.user || "").toString().trim();
+    if (!user) return res.status(400).json({ error: "missing user" });
+    const rank = getUserRank(user);
+    res.json({
+      user,
+      rank,
       updatedAt: new Date().toISOString(),
     });
   });

@@ -230,6 +230,33 @@ export function getLeaderboard(type = "badges", limit = 25) {
     }));
 }
 
+/**
+ * Devuelve el puesto real de un usuario entre todos los followers con badges,
+ * aunque no esté en el top 25.
+ */
+export function getUserRank(login) {
+  if (!login) return null;
+  const key = login.toLowerCase().replace(/^@/, "");
+
+  const ranked = Object.entries(users)
+    .filter(([, u]) => u.isFollower && (u.badgeCount || 0) > 0)
+    .map(([k, u]) => ({ key: k, ...u }))
+    .sort((a, b) => (b.badgeCount || 0) - (a.badgeCount || 0));
+
+  const idx = ranked.findIndex((u) => u.key === key || (u.displayName || "").toLowerCase() === key);
+  if (idx === -1) return null;
+
+  const u = ranked[idx];
+  return {
+    rank: idx + 1,
+    total: ranked.length,
+    username: u.displayName,
+    badgeCount: u.badgeCount,
+    avatar: u.avatar || null,
+    rarest: u.rarest || null,
+  };
+}
+
 export function getStats() {
   const list = Object.values(users);
   const followers = list.filter((u) => u.isFollower);
