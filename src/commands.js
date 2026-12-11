@@ -78,27 +78,26 @@ export async function handleCommand(cmd, args = [], username = null) {
 
 async function getPosition(username, args) {
   try {
-    const res = await fetch(LEADERBOARD_API + "?limit=50");
+    const res = await fetch(LEADERBOARD_API + "?limit=25");
     if (!res.ok) throw new Error("API error");
     const data = await res.json();
     const board = data.leaderboard || [];
 
     if (board.length === 0) {
-      return { text: "Aún no hay datos en la tabla. ¡Habla en el chat para aparecer!" };
+      return { text: "Aún no hay datos en el top. Los followers se van actualizando poco a poco." };
     }
 
-    // Si no especifican usuario, mostrar top 5 + su posición si aplica
     const target = (args[0] || username || "").toLowerCase().replace(/^@/, "");
 
     if (!target) {
       const top = board.slice(0, 5).map((u, i) => `${i + 1}. ${u.username} — ${u.badgeCount}`).join(" | ");
-      return { text: `🏆 Top insignias: ${top}` };
+      return { text: `🏆 Top followers: ${top}` };
     }
 
-    const idx = board.findIndex((u) => u.username.toLowerCase() === target);
+    const idx = board.findIndex((u) => (u.username || "").toLowerCase() === target);
     if (idx === -1) {
       return {
-        text: `@${target} aún no aparece en la tabla. Habla en el chat para que te registremos 👀`,
+        text: `@${target} no está en el top 25 del canal (o aún no se ha actualizado su conteo de insignias).`,
       };
     }
 
@@ -107,7 +106,7 @@ async function getPosition(username, args) {
     const medal = pos === 1 ? "👑" : pos === 2 ? "🥈" : pos === 3 ? "🥉" : `#${pos}`;
 
     return {
-      text: `${medal} @${user.username} está en el puesto ${pos} con ${user.badgeCount} insignias.`,
+      text: `${medal} @${user.username} está en el puesto ${pos} del canal con ${user.badgeCount} insignias.`,
     };
   } catch (err) {
     return { text: "No pude consultar la tabla en este momento. Intenta de nuevo en un rato." };
@@ -247,7 +246,7 @@ function helpText() {
     "!expiran / !pronto     → Las que terminan pronto",
     "!badge <nombre>        → Info detallada de una insignia",
     "!categoria <juego>     → Insignias de una categoría",
-    "!posicion / !ranking   → Tu puesto en la tabla de insignias",
+    "!top / !posicion     → Tu puesto en el top de followers del canal",
     "!ayuda                 → Este mensaje",
   ].join("\n");
 
