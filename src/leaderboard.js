@@ -208,42 +208,16 @@ function formatMinutes(mins) {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-export function getLeaderboard(type = "badges", limit = 15) {
+export function getLeaderboard(type = "badges", limit = 25) {
+  // Solo top de insignias (followers). Días y actividad desactivados por ahora.
   const list = Object.values(users);
 
-  if (type === "days") {
-    return list
-      .filter((u) => u.consecutiveDays > 0)
-      .sort((a, b) => b.consecutiveDays - a.consecutiveDays)
-      .slice(0, limit)
-      .map((u, i) => ({
-        rank: i + 1,
-        username: u.displayName,
-        value: u.consecutiveDays,
-        label: `${u.consecutiveDays} días`,
-        badgeCount: u.badgeCount || 0,
-      }));
-  }
+  const max = Math.min(limit || 25, 25);
 
-  if (type === "activity") {
-    return list
-      .filter((u) => u.totalMinutes > 0)
-      .sort((a, b) => b.totalMinutes - a.totalMinutes)
-      .slice(0, limit)
-      .map((u, i) => ({
-        rank: i + 1,
-        username: u.displayName,
-        value: u.totalMinutes,
-        label: formatMinutes(u.totalMinutes),
-        badgeCount: u.badgeCount || 0,
-      }));
-  }
-
-  // badges: solo followers, ordenados por total de peepebot
   return list
     .filter((u) => u.isFollower && (u.badgeCount || 0) > 0)
     .sort((a, b) => (b.badgeCount || 0) - (a.badgeCount || 0))
-    .slice(0, limit)
+    .slice(0, max)
     .map((u, i) => ({
       rank: i + 1,
       username: u.displayName,

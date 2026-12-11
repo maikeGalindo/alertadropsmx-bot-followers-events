@@ -359,11 +359,11 @@ export async function startEventsServer() {
   app.get("/api/events", (req, res) => res.json(getEvents()));
 
   app.get("/api/leaderboard", (req, res) => {
-    const limit = Math.min(Number(req.query.limit) || 15, 50);
-    const type = req.query.type || "badges";
+    const limit = Math.min(Number(req.query.limit) || 25, 25);
+    // Solo badges (followers). Días y actividad desactivados.
     res.json({
-      type,
-      leaderboard: getLeaderboard(type, limit),
+      type: "badges",
+      leaderboard: getLeaderboard("badges", limit),
       stats: getStats(),
       updatedAt: new Date().toISOString(),
     });

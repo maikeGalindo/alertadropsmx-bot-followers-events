@@ -43,8 +43,8 @@ export function startTwitch() {
     const username = tags.username || tags["display-name"];
     const displayName = tags["display-name"] || username;
 
-    // Solo registro local de actividad (no llama a Twitch)
-    recordChatActivity(username, displayName);
+    // Actividad de chat desactivada por ahora (días/actividad off)
+    // recordChatActivity(username, displayName);
 
     if (!message.startsWith("!")) return;
 
