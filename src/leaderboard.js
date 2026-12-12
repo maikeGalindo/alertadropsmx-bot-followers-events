@@ -16,7 +16,7 @@ let dirty = false;
 
 const PEEPE_BASE = "https://peepebot.xyz/api/v1/users";
 const CHECK_INTERVAL_MS = 25_000; // un usuario cada ~25s para no abusar
-const MIN_RECHECK_MS = 6 * 60 * 60 * 1000; // re-checkear cada 6h
+const MIN_RECHECK_MS = 3.5 * 60 * 60 * 1000; // re-checkear cada 3.5h
 
 function load() {
   try {
