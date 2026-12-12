@@ -9,7 +9,7 @@
  * - En el arranque: las que tienen isNew=TRUE o empezaron en las últimas 12h
  */
 
-import { fetchBadges } from "./sheet.js";
+import { fetchBadges, fetchBadgesMerged, formatMexicoTime } from "./sheet.js";
 import { getLeaderboard, getStats, registerFollower, getUserRank } from "./leaderboard.js";
 
 let lastFollowers = [];
@@ -246,7 +246,7 @@ function addNewBadge(b) {
 
 async function refreshBadges() {
   try {
-    const badges = await fetchBadges(true);
+    const badges = await fetchBadgesMerged(true);
     const active = badges.filter(b => b.status === "active");
     const upcoming = badges.filter(b => b.status === "upcoming");
 
@@ -382,7 +382,7 @@ export async function startEventsServer() {
 
   app.get("/health", (req, res) => res.json({ ok: true }));
   app.get("/debug", async (req, res) => {
-    const badges = await fetchBadges(true).catch(() => []);
+    const badges = await fetchBadgesMerged(true).catch(() => []);
     res.json({
       env: { hasClientId: !!clientId, hasClientSecret: !!clientSecret, hasUserToken: !!userToken, hasRefreshToken: !!refreshToken, channel, port },
       helix: helixDebug,

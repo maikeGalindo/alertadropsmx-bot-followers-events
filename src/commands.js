@@ -188,10 +188,10 @@ function badgeInfo(badges, query) {
   const typeLabel = b.type === "sub" ? "Suscripción / Regalo" : "Tiempo visto";
   const left = formatTimeLeft(b.endsAt);
   const starts = b.startsAt
-    ? b.startsAt.toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" })
+    ? b.startsAt.toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Mexico_City" })
     : "—";
   const ends = b.endsAt
-    ? b.endsAt.toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" })
+    ? b.endsAt.toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Mexico_City" })
     : "—";
 
   const text = [

@@ -207,3 +207,87 @@ export function getCacheInfo() {
     error: cache.error,
   };
 }
+
+
+/**
+ * Trae insignias activas ahora desde peepebot.xyz
+ * y las normaliza al mismo formato del Sheet.
+ */
+async function fetchPeepeLive() {
+  try {
+    const res = await fetch("https://peepebot.xyz/api/v1/live?lang=es", {
+      headers: { "User-Agent": "AlertaDropsMX-Bot/1.0" },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!data.ok || !Array.isArray(data.badges)) return [];
+
+    return data.badges.map((b) => {
+      const startsAt = b.start_at_utc ? new Date(b.start_at_utc) : null;
+      const endsAt = b.end_at_utc ? new Date(b.end_at_utc) : null;
+      const isWatch = (b.watch || "").toLowerCase() === "yes";
+      return {
+        name: b.title || b.slug || "Sin nombre",
+        image: b.image_url || b.image_big || "",
+        slug: (b.slug || b.set_id || "").toLowerCase(),
+        status: b.open_now ? "active" : "upcoming",
+        type: isWatch ? "watch" : "sub",
+        startsAt,
+        endsAt,
+        claimMethod: b.hint || b.description || "",
+        category: "",
+        isNew: false,
+        notes: "peepebot",
+        setId: b.set_id || "",
+        version: b.version || "",
+        source: "peepebot",
+      };
+    }).filter(b => b.slug);
+  } catch (err) {
+    console.warn("[PeepeLive] Error:", err.message);
+    return [];
+  }
+}
+
+/**
+ * Combina badges del Sheet + peepebot live.
+ * Preferencia: Sheet si existe el mismo slug; si no, se agrega el de peepebot.
+ */
+export async function fetchBadgesMerged(force = false) {
+  const sheetBadges = await fetchBadges(force);
+  const peepeBadges = await fetchPeepeLive();
+
+  const bySlug = new Map();
+  for (const b of sheetBadges) {
+    if (b.slug) bySlug.set(b.slug, { ...b, source: b.source || "sheet" });
+  }
+  for (const b of peepeBadges) {
+    if (!bySlug.has(b.slug)) {
+      bySlug.set(b.slug, b);
+    }
+  }
+
+  const merged = Array.from(bySlug.values());
+  console.log(`[Badges] Sheet: ${sheetBadges.length} | Peepe live: ${peepeBadges.length} | Merged: ${merged.length}`);
+  return merged;
+}
+
+/**
+ * Formatea una fecha a hora de México (America/Mexico_City, UTC-6).
+ */
+export function formatMexicoTime(date) {
+  if (!date || !(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat("es-MX", {
+      timeZone: "America/Mexico_City",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(date);
+  } catch {
+    return date.toISOString();
+  }
+}
